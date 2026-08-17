@@ -1,0 +1,5 @@
+old/*.csv -text
+mapping.csv -text
+werte.csv -text
+Umsaetze2.csv -text
+old_analyzer.csv -text
