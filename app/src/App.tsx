@@ -6,6 +6,7 @@ import { Dashboard } from "./views/Dashboard";
 import { Transactions } from "./views/Transactions";
 import { CategoryTrends } from "./views/CategoryTrends";
 import { Recurring } from "./views/Recurring";
+import { Import } from "./views/Import";
 import "./App.css";
 
 const queryClient = new QueryClient();
@@ -51,7 +52,7 @@ function App() {
               <Route path="/transactions" element={<Transactions />} />
               <Route path="/trends" element={<CategoryTrends />} />
               <Route path="/recurring" element={<Recurring />} />
-              <Route path="/import" element={<div>Import (Task 18)</div>} />
+              <Route path="/import" element={<Import />} />
               <Route path="/categories" element={<div>Kategorien (Task 19)</div>} />
             </Routes>
           </main>
