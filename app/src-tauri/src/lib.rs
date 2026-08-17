@@ -26,6 +26,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::init_db,
             commands::import_csv_file,
+            commands::get_transactions,
+            commands::update_transaction_category,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
