@@ -1,50 +1,59 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+import { BrowserRouter, Routes, Route, NavLink } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { initDb } from "./lib/api";
 import "./App.css";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+const queryClient = new QueryClient();
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
+function Nav() {
+  return (
+    <nav className="app-nav">
+      <NavLink to="/" end>Dashboard</NavLink>
+      <NavLink to="/transactions">Transaktionen</NavLink>
+      <NavLink to="/trends">Kategorie-Trends</NavLink>
+      <NavLink to="/recurring">Wiederkehrend</NavLink>
+      <NavLink to="/import">Import</NavLink>
+      <NavLink to="/categories">Kategorien</NavLink>
+    </nav>
+  );
+}
+
+function App() {
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    initDb()
+      .then(() => setReady(true))
+      .catch((e) => setError(String(e)));
+  }, []);
+
+  if (error) {
+    return <div className="app-error">Fehler beim Start: {error}</div>;
+  }
+  if (!ready) {
+    return <div className="app-loading">Lade Datenbank...</div>;
   }
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <div className="app-shell">
+          <Nav />
+          <main className="app-main">
+            <Routes>
+              <Route path="/" element={<div>Dashboard (Task 15)</div>} />
+              <Route path="/transactions" element={<div>Transaktionen (Task 16)</div>} />
+              <Route path="/trends" element={<div>Trends (Task 17)</div>} />
+              <Route path="/recurring" element={<div>Wiederkehrend (Task 17)</div>} />
+              <Route path="/import" element={<div>Import (Task 18)</div>} />
+              <Route path="/categories" element={<div>Kategorien (Task 19)</div>} />
+            </Routes>
+          </main>
+        </div>
+      </BrowserRouter>
+    </QueryClientProvider>
   );
 }
 

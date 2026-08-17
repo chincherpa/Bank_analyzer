@@ -1,0 +1,129 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export interface Transaction {
+  id: number;
+  accountNumber: string;
+  bookingDatetime: string;
+  bookingDay: string;
+  valueDate: string | null;
+  amountCents: number;
+  bookingKey: string | null;
+  bookingType: string | null;
+  recipientRaw: string;
+  recipientIban: string | null;
+  recipientBic: string | null;
+  creditorId: string | null;
+  mandateRef: string | null;
+  mandateDate: string | null;
+  purpose: string;
+  recipientClean: string | null;
+  category0: string | null;
+  category1: string | null;
+  category2: string | null;
+  isFixed: boolean;
+  flowType: string | null;
+  direction: "Einnahme" | "Ausgabe";
+  dedupHash: string;
+  categorySource: "seed" | "rule" | "fuzzy" | "manual" | null;
+  sourceFile: string;
+  importedAt: string;
+}
+
+export interface TransactionFilter {
+  fromDate?: string;
+  toDate?: string;
+  category0?: string;
+  category1?: string;
+  recipientSearch?: string;
+  isFixed?: boolean;
+  needsReview?: boolean;
+  minAmountCents?: number;
+  maxAmountCents?: number;
+}
+
+export interface UpdateCategoryInput {
+  transactionId: number;
+  recipientClean: string;
+  category0: string;
+  category1?: string | null;
+  category2?: string | null;
+  isFixed: boolean;
+  flowType?: string | null;
+  updateRule: boolean;
+}
+
+export interface MonthlyBucket {
+  yearMonth: string;
+  incomeCents: number;
+  expenseCents: number;
+}
+
+export interface CategoryBucket {
+  category: string;
+  totalCents: number;
+}
+
+export interface RecipientBucket {
+  recipient: string;
+  totalCents: number;
+}
+
+export interface DashboardStats {
+  totalIncomeCents: number;
+  totalExpenseCents: number;
+  netCents: number;
+  monthly: MonthlyBucket[];
+  byCategory0: CategoryBucket[];
+  fixedVsVariable: { fixedCents: number; variableCents: number };
+  topRecipients: RecipientBucket[];
+}
+
+export interface CategoryRule {
+  id: number;
+  recipientClean: string;
+  category0: string;
+  category1: string | null;
+  category2: string | null;
+  isFixed: boolean;
+  flowType: string | null;
+}
+
+export interface ImportBatch {
+  id: number;
+  filename: string;
+  importedAt: string;
+  rowCount: number;
+  newCount: number;
+  duplicateCount: number;
+  needsReviewCount: number;
+  skippedCount: number;
+}
+
+export interface ImportSummary {
+  batchId: number;
+  rowCount: number;
+  newCount: number;
+  duplicateCount: number;
+  needsReviewCount: number;
+  skipped: { line: number; reason: string }[];
+}
+
+export const initDb = () => invoke<{ seeded: boolean; transactionCount: number }>("init_db");
+
+export const importCsvFile = (path: string) => invoke<ImportSummary>("import_csv_file", { path });
+
+export const getTransactions = (filter: TransactionFilter) =>
+  invoke<Transaction[]>("get_transactions", { filter });
+
+export const updateTransactionCategory = (input: UpdateCategoryInput) =>
+  invoke<void>("update_transaction_category", { input });
+
+export const getDashboardStats = (filter: { fromDate?: string; toDate?: string }) =>
+  invoke<DashboardStats>("get_dashboard_stats", { filter });
+
+export const getCategoryRules = () => invoke<CategoryRule[]>("get_category_rules");
+
+export const upsertCategoryRule = (rule: CategoryRule) =>
+  invoke<void>("upsert_category_rule", { rule });
+
+export const listImportBatches = () => invoke<ImportBatch[]>("list_import_batches");
