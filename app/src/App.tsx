@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, NavLink } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { initDb } from "./lib/api";
 import { Dashboard } from "./views/Dashboard";
+import { Transactions } from "./views/Transactions";
 import "./App.css";
 
 const queryClient = new QueryClient();
@@ -45,7 +46,7 @@ function App() {
           <main className="app-main">
             <Routes>
               <Route path="/" element={<Dashboard />} />
-              <Route path="/transactions" element={<div>Transaktionen (Task 16)</div>} />
+              <Route path="/transactions" element={<Transactions />} />
               <Route path="/trends" element={<div>Trends (Task 17)</div>} />
               <Route path="/recurring" element={<div>Wiederkehrend (Task 17)</div>} />
               <Route path="/import" element={<div>Import (Task 18)</div>} />
