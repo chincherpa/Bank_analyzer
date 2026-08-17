@@ -283,3 +283,115 @@ fn update_transaction_category_impl(conn: &rusqlite::Connection, input: &UpdateC
 
     Ok(())
 }
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsFilter {
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyBucket {
+    pub year_month: String, // "2025-04"
+    pub income_cents: i64,
+    pub expense_cents: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryBucket {
+    pub category: String,
+    pub total_cents: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixedVsVariable {
+    pub fixed_cents: i64,
+    pub variable_cents: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipientBucket {
+    pub recipient: String,
+    pub total_cents: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardStats {
+    pub total_income_cents: i64,
+    pub total_expense_cents: i64,
+    pub net_cents: i64,
+    pub monthly: Vec<MonthlyBucket>,
+    pub by_category_0: Vec<CategoryBucket>,
+    pub fixed_vs_variable: FixedVsVariable,
+    pub top_recipients: Vec<RecipientBucket>,
+}
+
+#[tauri::command]
+pub fn get_dashboard_stats(state: State<AppState>, filter: StatsFilter) -> Result<DashboardStats, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let from = filter.from_date.unwrap_or_else(|| "0000-01-01".to_string());
+    let to = filter.to_date.unwrap_or_else(|| "9999-12-31".to_string());
+
+    let (total_income_cents, total_expense_cents): (i64, i64) = conn.query_row(
+        "SELECT
+            COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0)
+         FROM transactions WHERE booking_day BETWEEN ?1 AND ?2",
+        rusqlite::params![from, to],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(|e| e.to_string())?;
+
+    let mut monthly_stmt = conn.prepare(
+        "SELECT substr(booking_day, 1, 7) AS ym,
+            COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0)
+         FROM transactions WHERE booking_day BETWEEN ?1 AND ?2
+         GROUP BY ym ORDER BY ym"
+    ).map_err(|e| e.to_string())?;
+    let monthly = monthly_stmt.query_map(rusqlite::params![from, to], |row| {
+        Ok(MonthlyBucket { year_month: row.get(0)?, income_cents: row.get(1)?, expense_cents: row.get(2)? })
+    }).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+
+    let mut cat_stmt = conn.prepare(
+        "SELECT COALESCE(category_0, 'Unkategorisiert'), SUM(-amount_cents)
+         FROM transactions WHERE booking_day BETWEEN ?1 AND ?2 AND amount_cents < 0
+         GROUP BY category_0 ORDER BY 2 DESC"
+    ).map_err(|e| e.to_string())?;
+    let by_category_0 = cat_stmt.query_map(rusqlite::params![from, to], |row| {
+        Ok(CategoryBucket { category: row.get(0)?, total_cents: row.get(1)? })
+    }).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+
+    let (fixed_cents, variable_cents): (i64, i64) = conn.query_row(
+        "SELECT
+            COALESCE(SUM(CASE WHEN is_fixed = 1 AND amount_cents < 0 THEN -amount_cents ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN is_fixed = 0 AND amount_cents < 0 THEN -amount_cents ELSE 0 END), 0)
+         FROM transactions WHERE booking_day BETWEEN ?1 AND ?2",
+        rusqlite::params![from, to],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(|e| e.to_string())?;
+
+    let mut top_stmt = conn.prepare(
+        "SELECT COALESCE(recipient_clean, recipient_raw), SUM(-amount_cents) AS total
+         FROM transactions WHERE booking_day BETWEEN ?1 AND ?2 AND amount_cents < 0
+         GROUP BY 1 ORDER BY total DESC LIMIT 10"
+    ).map_err(|e| e.to_string())?;
+    let top_recipients = top_stmt.query_map(rusqlite::params![from, to], |row| {
+        Ok(RecipientBucket { recipient: row.get(0)?, total_cents: row.get(1)? })
+    }).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+
+    Ok(DashboardStats {
+        total_income_cents,
+        total_expense_cents,
+        net_cents: total_income_cents - total_expense_cents,
+        monthly,
+        by_category_0,
+        fixed_vs_variable: FixedVsVariable { fixed_cents, variable_cents },
+        top_recipients,
+    })
+}
