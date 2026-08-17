@@ -361,7 +361,7 @@ pub fn get_dashboard_stats(state: State<AppState>, filter: StatsFilter) -> Resul
     let mut cat_stmt = conn.prepare(
         "SELECT COALESCE(category_0, 'Unkategorisiert'), SUM(-amount_cents)
          FROM transactions WHERE booking_day BETWEEN ?1 AND ?2 AND amount_cents < 0
-         GROUP BY category_0 ORDER BY 2 DESC"
+         GROUP BY 1 ORDER BY 2 DESC"
     ).map_err(|e| e.to_string())?;
     let by_category_0 = cat_stmt.query_map(rusqlite::params![from, to], |row| {
         Ok(CategoryBucket { category: row.get(0)?, total_cents: row.get(1)? })
