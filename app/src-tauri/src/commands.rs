@@ -395,3 +395,40 @@ pub fn get_dashboard_stats(state: State<AppState>, filter: StatsFilter) -> Resul
         top_recipients,
     })
 }
+
+#[tauri::command]
+pub fn get_category_rules(state: State<AppState>) -> Result<Vec<crate::models::CategoryRule>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let map = db::load_rules(&conn).map_err(|e| e.to_string())?;
+    let mut list: Vec<_> = map.into_values().collect();
+    list.sort_by(|a, b| a.recipient_clean.cmp(&b.recipient_clean));
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn upsert_category_rule(state: State<AppState>, rule: crate::models::CategoryRule) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::upsert_rule(&conn, &rule).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_import_batches(state: State<AppState>) -> Result<Vec<crate::models::ImportBatch>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(
+        "SELECT id, filename, imported_at, row_count, new_count, duplicate_count, needs_review_count, skipped_count
+         FROM import_batches ORDER BY imported_at DESC"
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |row| {
+        Ok(crate::models::ImportBatch {
+            id: row.get(0)?,
+            filename: row.get(1)?,
+            imported_at: row.get(2)?,
+            row_count: row.get(3)?,
+            new_count: row.get(4)?,
+            duplicate_count: row.get(5)?,
+            needs_review_count: row.get(6)?,
+            skipped_count: row.get(7)?,
+        })
+    }).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}

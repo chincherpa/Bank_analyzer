@@ -29,6 +29,9 @@ pub fn run() {
             commands::get_transactions,
             commands::update_transaction_category,
             commands::get_dashboard_stats,
+            commands::get_category_rules,
+            commands::upsert_category_rule,
+            commands::list_import_batches,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
