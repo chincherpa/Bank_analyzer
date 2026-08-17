@@ -9,6 +9,7 @@ export function Import() {
   const [dragActive, setDragActive] = useState(false);
   const [lastSummary, setLastSummary] = useState<ImportSummary | null>(null);
   const [importing, setImporting] = useState(false);
+  const [importErrors, setImportErrors] = useState<{ path: string; error: string }[]>([]);
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -18,12 +19,18 @@ export function Import() {
       } else if (event.payload.type === "drop") {
         setDragActive(false);
         setImporting(true);
+        const failures: { path: string; error: string }[] = [];
         try {
           for (const path of event.payload.paths) {
             if (!path.toLowerCase().endsWith(".csv")) continue;
-            const summary = await importCsvFile(path);
-            setLastSummary(summary);
+            try {
+              const summary = await importCsvFile(path);
+              setLastSummary(summary);
+            } catch (err) {
+              failures.push({ path, error: String(err) });
+            }
           }
+          setImportErrors(failures);
           queryClient.invalidateQueries({ queryKey: ["transactions"] });
           queryClient.invalidateQueries({ queryKey: ["import-batches"] });
           queryClient.invalidateQueries({ queryKey: ["review-transactions"] });
@@ -73,6 +80,17 @@ export function Import() {
               ))}
             </ul>
           )}
+        </div>
+      )}
+
+      {importErrors.length > 0 && (
+        <div style={{ marginBottom: "1.5rem", color: "#e05555" }}>
+          Fehler beim Import ({importErrors.length}):
+          <ul>
+            {importErrors.map((e, i) => (
+              <li key={i}>{e.path}: {e.error}</li>
+            ))}
+          </ul>
         </div>
       )}
 
