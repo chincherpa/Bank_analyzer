@@ -51,3 +51,13 @@ button:disabled { cursor: default; opacity: 0.6; }
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: #898781; font-size: 0.95rem; z-index: 1;
 }
+
+.modal-overlay {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6);
+  display: flex; align-items: center; justify-content: center; z-index: 10;
+}
+.modal-content {
+  background: #1a1c22; border: 1px solid #2a2d34; border-radius: 10px;
+  padding: 1.5rem; max-width: 90vw; max-height: 85vh; overflow: auto;
+}
+.diff-cell { background: #4a3a10; }

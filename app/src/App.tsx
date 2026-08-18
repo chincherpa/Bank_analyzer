@@ -9,6 +9,7 @@ import { Recurring } from "./views/Recurring";
 import { Import } from "./views/Import";
 import { CategoryManagement } from "./views/CategoryManagement";
 import { SankeyDiagram } from "./views/SankeyDiagram";
+import { DuplicateFinder } from "./views/DuplicateFinder";
 import "./App.css";
 
 const queryClient = new QueryClient();
@@ -23,6 +24,7 @@ function Nav() {
       <NavLink to="/recurring">Wiederkehrend</NavLink>
       <NavLink to="/import">Import</NavLink>
       <NavLink to="/categories">Kategorien</NavLink>
+      <NavLink to="/duplicates">Duplikate finden</NavLink>
     </nav>
   );
 }
@@ -58,6 +60,7 @@ function App() {
               <Route path="/recurring" element={<Recurring />} />
               <Route path="/import" element={<Import />} />
               <Route path="/categories" element={<CategoryManagement />} />
+              <Route path="/duplicates" element={<DuplicateFinder />} />
             </Routes>
           </main>
         </div>

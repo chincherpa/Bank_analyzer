@@ -457,6 +457,114 @@ pub fn upsert_category_rule(state: State<AppState>, rule: crate::models::Categor
     db::upsert_rule(&conn, &rule).map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateCriteria {
+    pub match_datetime: bool,
+    pub match_amount: bool,
+    pub match_purpose: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateGroup {
+    pub transactions: Vec<crate::models::Transaction>,
+}
+
+#[tauri::command]
+pub fn find_duplicate_groups(state: State<AppState>, criteria: DuplicateCriteria) -> Result<Vec<DuplicateGroup>, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let mut group_cols: Vec<&str> = Vec::new();
+    if criteria.match_datetime { group_cols.push("booking_datetime"); }
+    if criteria.match_amount { group_cols.push("amount_cents"); }
+    if criteria.match_purpose { group_cols.push("purpose"); }
+    if group_cols.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cols_csv = group_cols.join(", ");
+
+    let group_sql = format!(
+        "SELECT {cols_csv} FROM transactions GROUP BY {cols_csv} HAVING COUNT(*) > 1 ORDER BY MAX(id) DESC"
+    );
+    let mut group_stmt = conn.prepare(&group_sql).map_err(|e| e.to_string())?;
+    let col_count = group_cols.len();
+    let group_keys = group_stmt
+        .query_map([], |row| {
+            let mut key: Vec<rusqlite::types::Value> = Vec::with_capacity(col_count);
+            for i in 0..col_count {
+                key.push(row.get(i)?);
+            }
+            Ok(key)
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let where_clause = group_cols
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{c} = ?{}", i + 1))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let member_sql = format!(
+        "SELECT id, account_number, booking_datetime, booking_day, value_date, amount_cents, booking_key, booking_type, recipient_raw, recipient_iban, recipient_bic, creditor_id, mandate_ref, mandate_date, purpose, recipient_clean, category_0, category_1, category_2, is_fixed, flow_type, direction, dedup_hash, category_source, source_file, imported_at, note
+         FROM transactions WHERE {where_clause} ORDER BY id DESC"
+    );
+    let mut member_stmt = conn.prepare(&member_sql).map_err(|e| e.to_string())?;
+
+    let mut groups = Vec::with_capacity(group_keys.len());
+    for key in &group_keys {
+        let params: Vec<&dyn rusqlite::ToSql> = key.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+        let rows = member_stmt
+            .query_map(params.as_slice(), |row| {
+                Ok(crate::models::Transaction {
+                    id: row.get(0)?,
+                    account_number: row.get(1)?,
+                    booking_datetime: row.get(2)?,
+                    booking_day: row.get(3)?,
+                    value_date: row.get(4)?,
+                    amount_cents: row.get(5)?,
+                    booking_key: row.get(6)?,
+                    booking_type: row.get(7)?,
+                    recipient_raw: row.get(8)?,
+                    recipient_iban: row.get(9)?,
+                    recipient_bic: row.get(10)?,
+                    creditor_id: row.get(11)?,
+                    mandate_ref: row.get(12)?,
+                    mandate_date: row.get(13)?,
+                    purpose: row.get(14)?,
+                    recipient_clean: row.get(15)?,
+                    category_0: row.get(16)?,
+                    category_1: row.get(17)?,
+                    category_2: row.get(18)?,
+                    is_fixed: row.get::<_, i64>(19)? != 0,
+                    flow_type: row.get(20)?,
+                    direction: row.get(21)?,
+                    dedup_hash: row.get(22)?,
+                    category_source: row.get(23)?,
+                    source_file: row.get(24)?,
+                    imported_at: row.get(25)?,
+                    note: row.get(26)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        groups.push(DuplicateGroup { transactions: rows });
+    }
+
+    Ok(groups)
+}
+
+#[tauri::command]
+pub fn delete_transaction(state: State<AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    conn.execute("DELETE FROM transactions WHERE id = ?1", rusqlite::params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn list_import_batches(state: State<AppState>) -> Result<Vec<crate::models::ImportBatch>, String> {
     let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

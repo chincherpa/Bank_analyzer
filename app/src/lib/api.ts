@@ -133,3 +133,18 @@ export const upsertCategoryRule = (rule: CategoryRule) =>
   invoke<void>("upsert_category_rule", { rule });
 
 export const listImportBatches = () => invoke<ImportBatch[]>("list_import_batches");
+
+export interface DuplicateCriteria {
+  matchDatetime: boolean;
+  matchAmount: boolean;
+  matchPurpose: boolean;
+}
+
+export interface DuplicateGroup {
+  transactions: Transaction[];
+}
+
+export const findDuplicateGroups = (criteria: DuplicateCriteria) =>
+  invoke<DuplicateGroup[]>("find_duplicate_groups", { criteria });
+
+export const deleteTransaction = (id: number) => invoke<void>("delete_transaction", { id });

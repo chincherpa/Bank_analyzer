@@ -37,6 +37,8 @@ pub fn run() {
             commands::get_category_rules,
             commands::upsert_category_rule,
             commands::list_import_batches,
+            commands::find_duplicate_groups,
+            commands::delete_transaction,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
