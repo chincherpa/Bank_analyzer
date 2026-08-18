@@ -29,6 +29,7 @@ pub struct Transaction {
     pub category_source: Option<String>,
     pub source_file: String,
     pub imported_at: String,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

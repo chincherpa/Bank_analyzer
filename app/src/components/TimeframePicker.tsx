@@ -1,6 +1,7 @@
 import { useTimeframeStore, TimeframePreset } from "../lib/timeframe";
 
 const PRESETS: { value: TimeframePreset; label: string }[] = [
+  { value: "lastMonth", label: "Letzten Monat" },
   { value: "thisMonth", label: "Dieser Monat" },
   { value: "thisQuarter", label: "Dieses Quartal" },
   { value: "thisYear", label: "Dieses Jahr" },

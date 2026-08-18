@@ -27,6 +27,7 @@ export interface Transaction {
   categorySource: "seed" | "rule" | "fuzzy" | "manual" | null;
   sourceFile: string;
   importedAt: string;
+  note: string | null;
 }
 
 export interface TransactionFilter {
@@ -34,7 +35,9 @@ export interface TransactionFilter {
   toDate?: string;
   category0?: string;
   category1?: string;
+  category2?: string;
   recipientSearch?: string;
+  noteSearch?: string;
   isFixed?: boolean;
   needsReview?: boolean;
   minAmountCents?: number;
@@ -117,6 +120,9 @@ export const getTransactions = (filter: TransactionFilter) =>
 
 export const updateTransactionCategory = (input: UpdateCategoryInput) =>
   invoke<void>("update_transaction_category", { input });
+
+export const updateTransactionNote = (transactionId: number, note: string | null) =>
+  invoke<void>("update_transaction_note", { input: { transactionId, note } });
 
 export const getDashboardStats = (filter: { fromDate?: string; toDate?: string }) =>
   invoke<DashboardStats>("get_dashboard_stats", { filter });

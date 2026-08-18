@@ -149,9 +149,10 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
             .collect();
         let bemerkung = get(row, I_BEMERKUNG);
         if !bemerkung.is_empty() {
-            purpose_parts.push(bemerkung);
+            purpose_parts.push(bemerkung.clone());
         }
         let purpose = purpose_parts.join(" ");
+        let note = if bemerkung.is_empty() { None } else { Some(bemerkung) };
 
         let opt = |s: String| if s.is_empty() { None } else { Some(s) };
         let cat0 = opt(get(row, I_KATEGORIE_0));
@@ -190,6 +191,7 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
             category_source: Some("seed".to_string()),
             source_file: "umsaetze2.csv".to_string(),
             imported_at: chrono::Utc::now().to_rfc3339(),
+            note,
         };
 
         match db::insert_transaction(&tx, &new_tx) {
@@ -207,6 +209,69 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
         transactions_loaded,
         transactions_skipped,
     })
+}
+
+// Backfill for DBs seeded before the `note` column existed: recomputes each seed
+// row's dedup_hash (same formula as run_seed) and writes its Bemerkung into the
+// matching transaction. Safe to call every startup — a no-op once notes are set.
+pub fn backfill_notes(conn: &Connection) -> Result<i64, String> {
+    const I_DATUM: usize = 1;
+    const I_BUCHUNGSTAG: usize = 2;
+    const I_BETRAG: usize = 4;
+    const I_EMPFAENGER: usize = 7;
+    const I_VWZ_START: usize = 13;
+    const I_VWZ_END: usize = 19;
+    const I_BEMERKUNG: usize = 20;
+
+    let umsaetze_rows = parse_semicolon_csv_utf8(UMSAETZE2_CSV);
+    let mut updated = 0i64;
+
+    for row in &umsaetze_rows {
+        let bemerkung = get(row, I_BEMERKUNG);
+        if bemerkung.is_empty() {
+            continue;
+        }
+        let datum_raw = get(row, I_DATUM);
+        let betrag_raw = get(row, I_BETRAG);
+        if datum_raw.is_empty() || betrag_raw.is_empty() {
+            continue;
+        }
+        let amount_cents = match crate::util::parse_german_amount(&betrag_raw) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let booking_datetime = match crate::util::parse_german_datetime_to_iso(&datum_raw) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let buchungstag_raw = get(row, I_BUCHUNGSTAG);
+        let booking_day = if !buchungstag_raw.is_empty() {
+            crate::util::parse_german_date(&buchungstag_raw)
+                .map(|d| d.format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|_| booking_datetime[..10].to_string())
+        } else {
+            booking_datetime[..10].to_string()
+        };
+
+        let empfaenger = get(row, I_EMPFAENGER);
+        let mut purpose_parts: Vec<String> = (I_VWZ_START..=I_VWZ_END)
+            .map(|i| get(row, i))
+            .filter(|s| !s.is_empty())
+            .collect();
+        purpose_parts.push(bemerkung.clone());
+        let purpose = purpose_parts.join(" ");
+        let dedup_hash = compute_hash(&booking_day, amount_cents, &empfaenger, &purpose);
+
+        let rows_changed = conn
+            .execute(
+                "UPDATE transactions SET note = ?1 WHERE dedup_hash = ?2 AND (note IS NULL OR note = '')",
+                rusqlite::params![bemerkung, dedup_hash],
+            )
+            .map_err(|e| e.to_string())?;
+        updated += rows_changed as i64;
+    }
+
+    Ok(updated)
 }
 
 #[cfg(test)]
@@ -234,5 +299,28 @@ mod tests {
         // run_seed must treat that as "already seeded" rather than a hard error.
         let count_after_first = db::transaction_count(&conn).unwrap();
         assert_eq!(count_after_first, first.transactions_loaded);
+    }
+
+    #[test]
+    fn backfill_notes_fills_rows_seeded_without_note_column() {
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        run_seed(&conn).unwrap();
+        // Simulate a DB seeded before the `note` column existed / was populated.
+        conn.execute("UPDATE transactions SET note = NULL", []).unwrap();
+        let missing_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM transactions WHERE note IS NULL", [], |r| r.get(0))
+            .unwrap();
+        assert!(missing_before > 1000, "expected many notes cleared, got {missing_before}");
+
+        let updated = backfill_notes(&conn).unwrap();
+        assert!(updated > 1000, "expected >1000 notes backfilled, got {updated}");
+
+        let missing_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM transactions WHERE note IS NULL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(missing_after, 0);
+
+        let again = backfill_notes(&conn).unwrap();
+        assert_eq!(again, 0, "backfill must be a no-op once notes are set");
     }
 }

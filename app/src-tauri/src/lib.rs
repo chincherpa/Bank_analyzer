@@ -20,9 +20,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let app_dir = app.path().app_data_dir().expect("no app data dir");
-            std::fs::create_dir_all(&app_dir).expect("failed to create app data dir");
-            let db_path = app_dir.join("bank_analyzer.sqlite");
+            let exe_path = std::env::current_exe().expect("no exe path");
+            let exe_dir = exe_path.parent().expect("exe has no parent dir");
+            let db_path = exe_dir.join("bank_analyzer.sqlite");
             let conn = db::open(&db_path).expect("failed to open database");
             app.manage(AppState { db: Mutex::new(conn) });
             Ok(())
@@ -32,6 +32,7 @@ pub fn run() {
             commands::import_csv_file,
             commands::get_transactions,
             commands::update_transaction_category,
+            commands::update_transaction_note,
             commands::get_dashboard_stats,
             commands::get_category_rules,
             commands::upsert_category_rule,

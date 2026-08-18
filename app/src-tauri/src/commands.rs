@@ -16,6 +16,7 @@ pub fn init_db(state: State<AppState>) -> Result<InitResult, String> {
     if count_before == 0 {
         import::seed::run_seed(&conn)?;
     }
+    import::seed::backfill_notes(&conn)?;
     let count_after = db::transaction_count(&conn).map_err(|e| e.to_string())?;
     Ok(InitResult {
         seeded: count_before == 0,
@@ -90,6 +91,7 @@ pub fn import_csv_file(state: State<AppState>, path: String) -> Result<ImportSum
             category_source: cat.source.clone(),
             source_file: filename.clone(),
             imported_at: chrono::Utc::now().to_rfc3339(),
+            note: None,
         };
 
         match db::insert_transaction(&tx, &new_tx).map_err(|e| e.to_string())? {
@@ -142,7 +144,9 @@ pub struct TransactionFilter {
     pub to_date: Option<String>,        // YYYY-MM-DD, inclusive
     pub category_0: Option<String>,
     pub category_1: Option<String>,
+    pub category_2: Option<String>,
     pub recipient_search: Option<String>,
+    pub note_search: Option<String>,
     pub is_fixed: Option<bool>,
     pub needs_review: Option<bool>,     // true => category_source IS NULL OR = 'fuzzy'
     pub min_amount_cents: Option<i64>,
@@ -156,7 +160,7 @@ pub fn get_transactions(state: State<AppState>, filter: TransactionFilter) -> Re
 }
 
 fn get_transactions_impl(conn: &rusqlite::Connection, filter: &TransactionFilter) -> Result<Vec<crate::models::Transaction>, String> {
-    let mut sql = String::from("SELECT id, account_number, booking_datetime, booking_day, value_date, amount_cents, booking_key, booking_type, recipient_raw, recipient_iban, recipient_bic, creditor_id, mandate_ref, mandate_date, purpose, recipient_clean, category_0, category_1, category_2, is_fixed, flow_type, direction, dedup_hash, category_source, source_file, imported_at FROM transactions WHERE 1=1");
+    let mut sql = String::from("SELECT id, account_number, booking_datetime, booking_day, value_date, amount_cents, booking_key, booking_type, recipient_raw, recipient_iban, recipient_bic, creditor_id, mandate_ref, mandate_date, purpose, recipient_clean, category_0, category_1, category_2, is_fixed, flow_type, direction, dedup_hash, category_source, source_file, imported_at, note FROM transactions WHERE 1=1");
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
     if let Some(v) = &filter.from_date {
@@ -175,11 +179,19 @@ fn get_transactions_impl(conn: &rusqlite::Connection, filter: &TransactionFilter
         sql.push_str(" AND category_1 = ?");
         params.push(Box::new(v.clone()));
     }
+    if let Some(v) = &filter.category_2 {
+        sql.push_str(" AND category_2 = ?");
+        params.push(Box::new(v.clone()));
+    }
     if let Some(v) = &filter.recipient_search {
         sql.push_str(" AND (recipient_raw LIKE ? OR recipient_clean LIKE ?)");
         let pattern = format!("%{v}%");
         params.push(Box::new(pattern.clone()));
         params.push(Box::new(pattern));
+    }
+    if let Some(v) = &filter.note_search {
+        sql.push_str(" AND note LIKE ?");
+        params.push(Box::new(format!("%{v}%")));
     }
     if let Some(v) = filter.is_fixed {
         sql.push_str(" AND is_fixed = ?");
@@ -229,6 +241,7 @@ fn get_transactions_impl(conn: &rusqlite::Connection, filter: &TransactionFilter
                 category_source: row.get(23)?,
                 source_file: row.get(24)?,
                 imported_at: row.get(25)?,
+                note: row.get(26)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -296,6 +309,24 @@ fn update_transaction_category_impl(conn: &rusqlite::Connection, input: &UpdateC
         ).map_err(|e| e.to_string())?;
     }
 
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateNoteInput {
+    pub transaction_id: i64,
+    pub note: Option<String>,
+}
+
+#[tauri::command]
+pub fn update_transaction_note(state: State<AppState>, input: UpdateNoteInput) -> Result<(), String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let note = input.note.filter(|s| !s.is_empty());
+    conn.execute(
+        "UPDATE transactions SET note = ?1 WHERE id = ?2",
+        rusqlite::params![note, input.transaction_id],
+    ).map_err(|e| e.to_string())?;
     Ok(())
 }
 

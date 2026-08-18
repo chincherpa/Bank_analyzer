@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS transactions (
     dedup_hash      TEXT NOT NULL UNIQUE,
     category_source TEXT,
     source_file     TEXT NOT NULL,
-    imported_at     TEXT NOT NULL
+    imported_at     TEXT NOT NULL,
+    note            TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tx_booking_day ON transactions(booking_day);
 CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_0, category_1, category_2);

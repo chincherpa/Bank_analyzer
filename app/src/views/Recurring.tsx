@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { getTransactions } from "../lib/api";
 import { formatCents, formatDate } from "../lib/format";
 
@@ -33,14 +34,18 @@ export function Recurring() {
         const prev = txs.length > 1 ? txs[txs.length - 2] : null;
         const changed = prev && prev.amountCents !== last.amountCents;
         return (
-          <div key={recipient} style={{ marginBottom: "1rem", borderBottom: "1px solid #2a2d34", paddingBottom: "0.5rem" }}>
+          <Link
+            key={recipient}
+            to={`/transactions?recipient=${encodeURIComponent(recipient)}`}
+            style={{ display: "block", marginBottom: "1rem", borderBottom: "1px solid #2a2d34", paddingBottom: "0.5rem", color: "inherit", textDecoration: "none" }}
+          >
             <strong>{recipient}</strong> — {txs.length}x, zuletzt {formatDate(last.bookingDay)}: {formatCents(last.amountCents)}
             {changed && (
               <span style={{ color: "#f6ad55", marginLeft: "0.5rem" }}>
                 (geändert von {formatCents(prev!.amountCents)})
               </span>
             )}
-          </div>
+          </Link>
         );
       })}
     </div>

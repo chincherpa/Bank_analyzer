@@ -29,12 +29,26 @@ pub struct NewTransaction {
     pub category_source: Option<String>,
     pub source_file: String,
     pub imported_at: String,
+    pub note: Option<String>,
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch(include_str!("schema.sql"))?;
+    migrate(&conn)?;
     Ok(conn)
+}
+
+// schema.sql only runs CREATE TABLE IF NOT EXISTS, so columns added after a user's
+// database file was first created need an explicit ALTER TABLE here.
+fn migrate(conn: &Connection) -> Result<()> {
+    let has_note: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('transactions') WHERE name = 'note'")?
+        .exists([])?;
+    if !has_note {
+        conn.execute("ALTER TABLE transactions ADD COLUMN note TEXT", [])?;
+    }
+    Ok(())
 }
 
 pub fn transaction_count(conn: &Connection) -> Result<i64> {
@@ -48,17 +62,17 @@ pub fn insert_transaction(conn: &Connection, tx: &NewTransaction) -> Result<Opti
             booking_key, booking_type, recipient_raw, recipient_iban, recipient_bic,
             creditor_id, mandate_ref, mandate_date, purpose, recipient_clean,
             category_0, category_1, category_2, is_fixed, flow_type, direction,
-            dedup_hash, category_source, source_file, imported_at
+            dedup_hash, category_source, source_file, imported_at, note
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-            ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
+            ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
         )",
         params![
             tx.account_number, tx.booking_datetime, tx.booking_day, tx.value_date, tx.amount_cents,
             tx.booking_key, tx.booking_type, tx.recipient_raw, tx.recipient_iban, tx.recipient_bic,
             tx.creditor_id, tx.mandate_ref, tx.mandate_date, tx.purpose, tx.recipient_clean,
             tx.category_0, tx.category_1, tx.category_2, tx.is_fixed as i64, tx.flow_type, tx.direction,
-            tx.dedup_hash, tx.category_source, tx.source_file, tx.imported_at,
+            tx.dedup_hash, tx.category_source, tx.source_file, tx.imported_at, tx.note,
         ],
     );
     match result {
@@ -157,6 +171,7 @@ mod tests {
             category_source: Some("rule".into()),
             source_file: "test.csv".into(),
             imported_at: "2026-08-17T00:00:00".into(),
+            note: None,
         }
     }
 

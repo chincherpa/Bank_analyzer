@@ -8,6 +8,7 @@ import { CategoryTrends } from "./views/CategoryTrends";
 import { Recurring } from "./views/Recurring";
 import { Import } from "./views/Import";
 import { CategoryManagement } from "./views/CategoryManagement";
+import { SankeyDiagram } from "./views/SankeyDiagram";
 import "./App.css";
 
 const queryClient = new QueryClient();
@@ -18,6 +19,7 @@ function Nav() {
       <NavLink to="/" end>Dashboard</NavLink>
       <NavLink to="/transactions">Transaktionen</NavLink>
       <NavLink to="/trends">Kategorie-Trends</NavLink>
+      <NavLink to="/sankey">Sankey-Diagramm</NavLink>
       <NavLink to="/recurring">Wiederkehrend</NavLink>
       <NavLink to="/import">Import</NavLink>
       <NavLink to="/categories">Kategorien</NavLink>
@@ -52,6 +54,7 @@ function App() {
               <Route path="/" element={<Dashboard />} />
               <Route path="/transactions" element={<Transactions />} />
               <Route path="/trends" element={<CategoryTrends />} />
+              <Route path="/sankey" element={<SankeyDiagram />} />
               <Route path="/recurring" element={<Recurring />} />
               <Route path="/import" element={<Import />} />
               <Route path="/categories" element={<CategoryManagement />} />

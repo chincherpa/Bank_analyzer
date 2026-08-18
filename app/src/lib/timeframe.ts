@@ -7,7 +7,7 @@ function isoDate(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
-export type TimeframePreset = "thisMonth" | "thisQuarter" | "thisYear" | "allTime" | "custom";
+export type TimeframePreset = "thisMonth" | "lastMonth" | "thisQuarter" | "thisYear" | "allTime" | "custom";
 
 interface TimeframeState {
   preset: TimeframePreset;
@@ -24,6 +24,11 @@ function rangeForPreset(preset: TimeframePreset): { fromDate: string; toDate: st
     case "thisMonth": {
       const from = new Date(now.getFullYear(), now.getMonth(), 1);
       return { fromDate: isoDate(from), toDate: today };
+    }
+    case "lastMonth": {
+      const from = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const to = new Date(now.getFullYear(), now.getMonth(), 0);
+      return { fromDate: isoDate(from), toDate: isoDate(to) };
     }
     case "thisQuarter": {
       const q = Math.floor(now.getMonth() / 3);
