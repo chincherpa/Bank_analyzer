@@ -30,7 +30,7 @@ function withAlpha(hex: string, alpha: number): string {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
 }
 
-interface SankeyNode {
+export interface SankeyNode {
   name: string;
   display: string;
   total: number;
@@ -39,10 +39,15 @@ interface SankeyNode {
   label?: { position: "left" | "right" };
 }
 
-interface SankeyLink {
+export interface SankeyLink {
   source: string;
   target: string;
   value: number;
+}
+
+export interface SankeyGraph {
+  nodes: SankeyNode[];
+  links: SankeyLink[];
 }
 
 function add(map: Map<string, number>, key: string, value: number) {
@@ -83,7 +88,7 @@ function capWithOther(map: Map<string, number>, n: number): { result: Map<string
  * buildSankey(). Category colors are assigned by first-occurrence order so they stay
  * stable across timeframe changes.
  */
-export function buildSankey(transactions: Transaction[]): { nodes: SankeyNode[]; links: SankeyLink[] } {
+export function buildSankey(transactions: Transaction[]): SankeyGraph {
   const catIndex = new Map<string, number>();
   const catColor = (cat: string) => {
     if (!catIndex.has(cat)) catIndex.set(cat, catIndex.size);
@@ -218,13 +223,56 @@ function maxNodesPerColumn(nodes: { depth: number }[]): number {
   return Math.max(1, ...counts.values());
 }
 
+/**
+ * Node names reachable from `rootName` by following links forward (source -> target),
+ * including the root itself. Powers click-to-drill: the clicked node plus everything
+ * downstream of it in the money flow.
+ */
+export function descendantNames(links: SankeyLink[], rootName: string): Set<string> {
+  const forward = new Map<string, string[]>();
+  for (const link of links) {
+    if (!forward.has(link.source)) forward.set(link.source, []);
+    forward.get(link.source)!.push(link.target);
+  }
+  const seen = new Set<string>([rootName]);
+  const queue = [rootName];
+  while (queue.length) {
+    const current = queue.shift()!;
+    for (const next of forward.get(current) ?? []) {
+      if (!seen.has(next)) {
+        seen.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  return seen;
+}
+
+/** Subgraph induced by `names`, with depths compacted to a contiguous 0..k range
+ * so the filtered diagram still uses the chart's full width instead of leaving
+ * blank columns where excluded depths used to be. */
+export function subgraph(graph: SankeyGraph, names: Set<string>): SankeyGraph {
+  const nodes = graph.nodes.filter((n) => names.has(n.name));
+  const links = graph.links.filter((l) => names.has(l.source) && names.has(l.target));
+  const depths = [...new Set(nodes.map((n) => n.depth))].sort((a, b) => a - b);
+  const depthMap = new Map(depths.map((d, i) => [d, i]));
+  return {
+    nodes: nodes.map((n) => ({ ...n, depth: depthMap.get(n.depth)! })),
+    links,
+  };
+}
+
 export interface SankeyChart {
   option: EChartsOption;
   height: number;
 }
 
 export function sankeyOption(transactions: Transaction[]): SankeyChart {
-  const { nodes, links } = buildSankey(transactions);
+  return optionFromGraph(buildSankey(transactions));
+}
+
+export function optionFromGraph(graph: SankeyGraph): SankeyChart {
+  const { nodes, links } = graph;
   const maxColumn = maxNodesPerColumn(nodes);
   // Fixed nodeGap eats into the plot height regardless of value, so a dense
   // column needs a smaller gap and a taller canvas or the layout overflows it.
