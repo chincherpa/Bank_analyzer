@@ -8,6 +8,10 @@ use std::sync::Mutex;
 use tauri::Manager;
 
 pub struct AppState {
+    /// Every use of `conn.unchecked_transaction()` in this codebase is safe ONLY because
+    /// every call site holds this mutex's guard for the transaction's entire lifetime —
+    /// a future command that calls `unchecked_transaction()` without holding the lock
+    /// (or that acquires the lock twice) would break this invariant.
     pub db: Mutex<rusqlite::Connection>,
 }
 

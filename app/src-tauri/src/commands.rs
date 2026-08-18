@@ -11,7 +11,7 @@ pub struct InitResult {
 
 #[tauri::command]
 pub fn init_db(state: State<AppState>) -> Result<InitResult, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let count_before = db::transaction_count(&conn).map_err(|e| e.to_string())?;
     if count_before == 0 {
         import::seed::run_seed(&conn)?;
@@ -44,7 +44,7 @@ pub struct SkippedRowDto {
 #[tauri::command]
 pub fn import_csv_file(state: State<AppState>, path: String) -> Result<ImportSummary, String> {
     let outcome = import::parser::parse_raw_export(std::path::Path::new(&path))?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let aliases = db::load_aliases(&conn).map_err(|e| e.to_string())?;
     let rules = db::load_rules(&conn).map_err(|e| e.to_string())?;
@@ -151,7 +151,7 @@ pub struct TransactionFilter {
 
 #[tauri::command]
 pub fn get_transactions(state: State<AppState>, filter: TransactionFilter) -> Result<Vec<crate::models::Transaction>, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     get_transactions_impl(&conn, &filter)
 }
 
@@ -196,7 +196,7 @@ fn get_transactions_impl(conn: &rusqlite::Connection, filter: &TransactionFilter
         sql.push_str(" AND amount_cents <= ?");
         params.push(Box::new(v));
     }
-    sql.push_str(" ORDER BY booking_day DESC, id DESC LIMIT 5000");
+    sql.push_str(" ORDER BY booking_day DESC, id DESC LIMIT 100000");
 
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|b| b.as_ref()).collect();
@@ -251,7 +251,7 @@ pub struct UpdateCategoryInput {
 
 #[tauri::command]
 pub fn update_transaction_category(state: State<AppState>, input: UpdateCategoryInput) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     update_transaction_category_impl(&conn, &input)
 }
 
@@ -279,6 +279,21 @@ fn update_transaction_category_impl(conn: &rusqlite::Connection, input: &UpdateC
             flow_type: input.flow_type.clone(),
         };
         db::upsert_rule(conn, &rule).map_err(|e| e.to_string())?;
+
+        // Retroactively apply the newly learned rule to every OTHER still-unreviewed
+        // transaction from the same recipient, so the user doesn't have to repeat the
+        // same edit for every sibling transaction (e.g. multiple Aldi purchases).
+        conn.execute(
+            "UPDATE transactions
+             SET recipient_clean = ?1, category_0 = ?2, category_1 = ?3, category_2 = ?4, is_fixed = ?5, flow_type = ?6, category_source = 'rule'
+             WHERE lower(trim(recipient_raw)) = lower(trim(?7))
+               AND id != ?8
+               AND (category_source IS NULL OR category_source = 'fuzzy')",
+            rusqlite::params![
+                input.recipient_clean, input.category_0, input.category_1, input.category_2,
+                input.is_fixed as i64, input.flow_type, recipient_raw, input.transaction_id
+            ],
+        ).map_err(|e| e.to_string())?;
     }
 
     Ok(())
@@ -334,8 +349,8 @@ pub struct DashboardStats {
 
 #[tauri::command]
 pub fn get_dashboard_stats(state: State<AppState>, filter: StatsFilter) -> Result<DashboardStats, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let from = filter.from_date.unwrap_or_else(|| "0000-01-01".to_string());
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let from = filter.from_date.unwrap_or_else(|| "2000-01-01".to_string());
     let to = filter.to_date.unwrap_or_else(|| "9999-12-31".to_string());
 
     let (total_income_cents, total_expense_cents): (i64, i64) = conn.query_row(
@@ -398,7 +413,7 @@ pub fn get_dashboard_stats(state: State<AppState>, filter: StatsFilter) -> Resul
 
 #[tauri::command]
 pub fn get_category_rules(state: State<AppState>) -> Result<Vec<crate::models::CategoryRule>, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let map = db::load_rules(&conn).map_err(|e| e.to_string())?;
     let mut list: Vec<_> = map.into_values().collect();
     list.sort_by(|a, b| a.recipient_clean.cmp(&b.recipient_clean));
@@ -407,13 +422,13 @@ pub fn get_category_rules(state: State<AppState>) -> Result<Vec<crate::models::C
 
 #[tauri::command]
 pub fn upsert_category_rule(state: State<AppState>, rule: crate::models::CategoryRule) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     db::upsert_rule(&conn, &rule).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn list_import_batches(state: State<AppState>) -> Result<Vec<crate::models::ImportBatch>, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut stmt = conn.prepare(
         "SELECT id, filename, imported_at, row_count, new_count, duplicate_count, needs_review_count, skipped_count
          FROM import_batches ORDER BY imported_at DESC"

@@ -47,14 +47,44 @@ pub fn categorize(
         };
     }
 
-    let mut best: Option<(&String, f64)> = None;
-    for name in rules.keys() {
-        let score = strsim::jaro_winkler(&key, &normalize(name));
-        if score >= fuzzy_threshold && best.as_ref().map_or(true, |b| score > b.1) {
-            best = Some((name, score));
+    // Primary fuzzy tier: compare the raw recipient string against alias KEYS
+    // (raw_pattern), which are themselves full raw bank strings of comparable
+    // length/shape to `raw_recipient`. Comparing raw_recipient against the short
+    // clean rule names (below) essentially never crosses the threshold on real
+    // data because the length classes are so different.
+    let mut best_alias: Option<(&String, f64)> = None;
+    for pattern in aliases.keys() {
+        let score = strsim::jaro_winkler(&key, &normalize(pattern));
+        if score >= fuzzy_threshold && best_alias.as_ref().map_or(true, |b| score > b.1) {
+            best_alias = Some((pattern, score));
         }
     }
-    if let Some((name, _)) = best {
+    if let Some((pattern, _)) = best_alias {
+        let clean = &aliases[pattern];
+        if let Some(r) = rules.get(clean) {
+            return CategorizationResult {
+                recipient_clean: Some(clean.clone()),
+                category_0: Some(r.category_0.clone()),
+                category_1: r.category_1.clone(),
+                category_2: r.category_2.clone(),
+                is_fixed: r.is_fixed,
+                flow_type: r.flow_type.clone(),
+                source: Some("fuzzy".to_string()),
+            };
+        }
+    }
+
+    // Fallback fuzzy tier: some recipient_clean values may not have any alias yet
+    // but do have a rule directly keyed by clean name. Kept for cases where the
+    // raw recipient string happens to be close in shape to the clean name itself.
+    let mut best_rule: Option<(&String, f64)> = None;
+    for name in rules.keys() {
+        let score = strsim::jaro_winkler(&key, &normalize(name));
+        if score >= fuzzy_threshold && best_rule.as_ref().map_or(true, |b| score > b.1) {
+            best_rule = Some((name, score));
+        }
+    }
+    if let Some((name, _)) = best_rule {
         let r = &rules[name];
         return CategorizationResult {
             recipient_clean: Some(name.clone()),
@@ -120,7 +150,29 @@ mod tests {
     }
 
     #[test]
-    fn fuzzy_match_against_known_rule_names() {
+    fn fuzzy_match_against_known_alias_patterns() {
+        // Realistic production shape: raw_recipient is a long raw bank string, and
+        // it should fuzzy-match against alias KEYS (also long raw strings), not
+        // against short clean rule names. The old version of this test compared
+        // "Aldy" vs "Aldi" (short strings, same length class) which never exercises
+        // the actual production mismatch between raw_recipient and rules.keys().
+        let mut aliases = HashMap::new();
+        aliases.insert("aldi gmbh + co. kg//stuttgart/de".to_string(), "Aldi".to_string());
+        let mut rules = HashMap::new();
+        rules.insert("Aldi".to_string(), rule("Aldi"));
+
+        // Slightly different real-world variant of the aliased raw string (extra
+        // branch suffix) — close enough to fuzzy-match the alias pattern above.
+        let result = categorize("ALDI GMBH + CO. KG//Stuttgart/DE Filiale 2", &aliases, &rules, 0.85);
+        assert_eq!(result.recipient_clean.as_deref(), Some("Aldi"));
+        assert_eq!(result.category_0.as_deref(), Some("Lebenshaltung"));
+        assert_eq!(result.source.as_deref(), Some("fuzzy"));
+    }
+
+    #[test]
+    fn fuzzy_match_falls_back_to_rule_names_when_no_alias_matches() {
+        // If no alias key is close enough, but a rule name is, the fallback tier
+        // should still fire (kept for recipients that have a rule but no alias yet).
         let aliases = HashMap::new();
         let mut rules = HashMap::new();
         rules.insert("Aldi".to_string(), rule("Aldi"));

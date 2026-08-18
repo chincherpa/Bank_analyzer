@@ -32,6 +32,11 @@ fn get(row: &[String], i: usize) -> String {
 }
 
 pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
+    // Wrapped in one transaction covering all three phases (aliases, rules,
+    // transactions): thousands of individual autocommit upserts/inserts would be
+    // slow on a file-backed DB, and spec §6 requires atomic import batches.
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+
     // 1. mapping.csv -> recipient_aliases  (columns: old;new;Comment)
     let mapping_rows = parse_semicolon_csv_utf8(MAPPING_CSV);
     let mut aliases_loaded = 0i64;
@@ -41,7 +46,7 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
         if raw_pattern.is_empty() || recipient_clean.is_empty() {
             continue;
         }
-        db::upsert_alias(conn, &raw_pattern, &recipient_clean).map_err(|e| e.to_string())?;
+        db::upsert_alias(&tx, &raw_pattern, &recipient_clean).map_err(|e| e.to_string())?;
         aliases_loaded += 1;
     }
 
@@ -67,7 +72,7 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
             is_fixed: fix,
             flow_type: if onoff.is_empty() { None } else { Some(onoff) },
         };
-        db::upsert_rule(conn, &rule).map_err(|e| e.to_string())?;
+        db::upsert_rule(&tx, &rule).map_err(|e| e.to_string())?;
         rules_loaded += 1;
     }
 
@@ -98,10 +103,6 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
     let umsaetze_rows = parse_semicolon_csv_utf8(UMSAETZE2_CSV);
     let mut transactions_loaded = 0i64;
     let mut transactions_skipped = 0i64;
-
-    // Wrapped in one transaction: 5000+ individual autocommit inserts would be
-    // slow on a file-backed DB and spec §6 requires atomic import batches.
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
     for row in &umsaetze_rows {
         let datum_raw = get(row, I_DATUM);

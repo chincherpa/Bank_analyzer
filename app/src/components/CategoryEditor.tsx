@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getCategoryRules, updateTransactionCategory, Transaction } from "../lib/api";
 
 export function CategoryEditor({ tx, onSaved }: { tx: Transaction; onSaved: () => void }) {
   const { data: rules } = useQuery({ queryKey: ["category-rules"], queryFn: getCategoryRules });
+  const queryClient = useQueryClient();
   const [recipientClean, setRecipientClean] = useState(tx.recipientClean ?? tx.recipientRaw);
   const [category0, setCategory0] = useState(tx.category0 ?? "");
   const [category1, setCategory1] = useState(tx.category1 ?? "");
@@ -27,6 +28,7 @@ export function CategoryEditor({ tx, onSaved }: { tx: Transaction; onSaved: () =
         flowType: tx.flowType,
         updateRule,
       });
+      queryClient.invalidateQueries({ queryKey: ["category-rules"] });
       onSaved();
     } finally {
       setSaving(false);

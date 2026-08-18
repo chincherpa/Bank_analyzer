@@ -17,11 +17,23 @@ export function Transactions() {
     queryFn: () => getTransactions({ fromDate, toDate, recipientSearch: search || undefined }),
   });
 
+  function csvField(value: string): string {
+    if (/[;"\n]/.test(value)) {
+      return `"${value.replace(/"/g, '""')}"`;
+    }
+    return value;
+  }
+
   function exportCsv() {
     if (!data) return;
     const header = "Datum;Empfänger;Kategorie;Betrag\n";
     const rows = data.map((t: Transaction) =>
-      `${t.bookingDay};${t.recipientClean ?? t.recipientRaw};${t.category0 ?? ""};${(t.amountCents / 100).toFixed(2)}`
+      [
+        csvField(t.bookingDay),
+        csvField(t.recipientClean ?? t.recipientRaw),
+        csvField(t.category0 ?? ""),
+        csvField((t.amountCents / 100).toFixed(2)),
+      ].join(";")
     );
     const blob = new Blob([header + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
