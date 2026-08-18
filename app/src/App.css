@@ -4,6 +4,7 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #0f1115; color
 .app-nav { display: flex; flex-direction: column; width: 200px; padding: 1rem; border-right: 1px solid #2a2d34; gap: 0.5rem; }
 .app-nav a { color: #a8adb8; text-decoration: none; padding: 0.5rem 0.75rem; border-radius: 6px; }
 .app-nav a.active { background: #1e2128; color: #fff; }
+.app-nav-reload { margin-top: auto; }
 .app-main { flex: 1; padding: 1.5rem; overflow: auto; }
 .app-loading, .app-error { display: flex; align-items: center; justify-content: center; height: 100vh; }
 .stat-tiles { display: flex; gap: 1rem; margin-bottom: 1.5rem; }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, NavLink } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { initDb } from "./lib/api";
 import { Dashboard } from "./views/Dashboard";
 import { Transactions } from "./views/Transactions";
@@ -15,6 +15,19 @@ import "./App.css";
 const queryClient = new QueryClient();
 
 function Nav() {
+  const queryClient = useQueryClient();
+  const [reloading, setReloading] = useState(false);
+
+  const handleReload = async () => {
+    setReloading(true);
+    try {
+      await initDb();
+      await queryClient.invalidateQueries();
+    } finally {
+      setReloading(false);
+    }
+  };
+
   return (
     <nav className="app-nav">
       <NavLink to="/" end>Dashboard</NavLink>
@@ -25,6 +38,9 @@ function Nav() {
       <NavLink to="/import">Import</NavLink>
       <NavLink to="/categories">Kategorien</NavLink>
       <NavLink to="/duplicates">Duplikate finden</NavLink>
+      <button className="app-nav-reload" onClick={handleReload} disabled={reloading}>
+        {reloading ? "Lädt..." : "DB neu laden"}
+      </button>
     </nav>
   );
 }
