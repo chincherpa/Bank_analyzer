@@ -50,43 +50,156 @@ export interface SankeyGraph {
   links: SankeyLink[];
 }
 
-function add(map: Map<string, number>, key: string, value: number) {
-  map.set(key, (map.get(key) ?? 0) + value);
+const MAX_ = 20;
+const MAX_CATEGORIES = MAX_;
+const MAX_SUBCATEGORIES = MAX_;
+const MAX_LEAVES_PER_CATEGORY = MAX_;
+const OTHER = "Sonstige";
+const ALPHA_STEPS = [1, 0.86, 0.74, 0.64];
+
+interface CatTreeNode {
+  key: string;
+  display: string;
+  amount: number;
+  children: Map<string, CatTreeNode>;
 }
 
-const MAX_CATEGORIES = 7;
-const MAX_LEAVES_PER_CATEGORY = 6;
-const OTHER = "Sonstige";
+function newTreeNode(key: string, display: string): CatTreeNode {
+  return { key, display, amount: 0, children: new Map() };
+}
+
+/**
+ * Builds the full category->subcategory->...->recipient tree for one direction,
+ * skipping any category level a transaction leaves empty (the chain jumps
+ * straight to the next populated level, or the recipient leaf).
+ */
+function buildTree(transactions: Transaction[], direction: string): CatTreeNode {
+  const root = newTreeNode("", "");
+  for (const t of transactions) {
+    if (t.direction !== direction) continue;
+    const amount = Math.abs(t.amountCents) / 100;
+    const path = [t.category0 ?? "Unkategorisiert", t.category1, t.category2].filter(
+      (s): s is string => !!s && s.trim() !== ""
+    );
+    const recipient = t.recipientClean ?? t.recipientRaw;
+    root.amount += amount;
+    let node = root;
+    for (const label of path) {
+      if (!node.children.has(label)) node.children.set(label, newTreeNode(label, label));
+      node = node.children.get(label)!;
+      node.amount += amount;
+    }
+    // Skip the leaf when the recipient name just repeats the last category level
+    // (e.g. category "Finanzamt Nachzahlung" -> recipient "Finanzamt Nachzahlung"):
+    // the amount is already counted on `node` via the path loop above, so adding
+    // a same-named leaf would only duplicate that node visually.
+    if (node !== root && node.display.trim().toLowerCase() !== recipient.trim().toLowerCase()) {
+      const leafKey = `leaf:${recipient}`;
+      if (!node.children.has(leafKey)) node.children.set(leafKey, newTreeNode(leafKey, recipient));
+      node.children.get(leafKey)!.amount += amount;
+    }
+  }
+  return root;
+}
+
+/** Merges `source`'s totals and its entire subtree into `target`, in place. */
+function mergeInto(target: CatTreeNode, source: CatTreeNode) {
+  target.amount += source.amount;
+  for (const [k, c] of source.children) {
+    if (!target.children.has(k)) target.children.set(k, newTreeNode(c.key, c.display));
+    mergeInto(target.children.get(k)!, c);
+  }
+}
 
 /**
  * Real transaction histories have far more distinct categories/recipients than a
  * Sankey column can lay out (echarts spaces nodes with a fixed nodeGap regardless
  * of value, so past a few dozen nodes the gaps alone exceed the plot height and
- * the layout spills outside the canvas). Keeps the top `n` entries by value and
- * folds the rest into one "Sonstige" bucket — exact totals, just regrouped.
+ * the layout spills outside the canvas). Recursively keeps the top `n` children
+ * per parent by value and folds the rest into that parent's own "Sonstige" bucket.
+ * Folded entries are merged (not just summed) so "Sonstige" keeps its own
+ * subtree — it still fans out into its own subcategories/recipients on the next
+ * cap pass instead of dead-ending as a plain total.
+ *
+ * Recipient leaves and subcategory nodes are capped as separate pools (each with
+ * its own "Sonstige" bucket) rather than competing for one shared slot count —
+ * otherwise a category with many subcategories crowds out real recipient names,
+ * folding them away before they ever get a bar.
  */
-function capWithOther(map: Map<string, number>, n: number): { result: Map<string, number>; keyMap: Map<string, string> } {
-  const keyMap = new Map<string, string>();
-  if (map.size <= n) {
-    for (const k of map.keys()) keyMap.set(k, k);
-    return { result: new Map(map), keyMap };
+function capPool(entries: CatTreeNode[], cap: number, otherKey: string): CatTreeNode[] {
+  if (entries.length <= cap) return entries;
+  const sorted = [...entries].sort((a, b) => b.amount - a.amount);
+  const keep = sorted.slice(0, cap - 1);
+  const rest = sorted.slice(cap - 1);
+  const other = newTreeNode(otherKey, OTHER);
+  for (const c of rest) mergeInto(other, c);
+  return [...keep, other];
+}
+
+function capTree(node: CatTreeNode, isRoot: boolean): CatTreeNode {
+  const leafEntries: CatTreeNode[] = [];
+  const catEntries: CatTreeNode[] = [];
+  for (const c of node.children.values()) {
+    (c.key.startsWith("leaf:") ? leafEntries : catEntries).push(c);
   }
-  const sorted = [...map.entries()].sort((a, b) => b[1] - a[1]);
-  const keepKeys = new Set(sorted.slice(0, n - 1).map(([k]) => k));
-  const result = new Map<string, number>();
-  for (const [k, v] of sorted) {
-    const finalKey = keepKeys.has(k) ? k : OTHER;
-    keyMap.set(k, finalKey);
-    result.set(finalKey, (result.get(finalKey) ?? 0) + v);
-  }
-  return { result, keyMap };
+  const catCap = isRoot ? MAX_CATEGORIES : MAX_SUBCATEGORIES;
+  const cappedCats = capPool(catEntries, catCap, "other:cat").map((c) => capTree(c, false));
+  const cappedLeaves = capPool(leafEntries, MAX_LEAVES_PER_CATEGORY, "other:leaf");
+  const children = new Map<string, CatTreeNode>();
+  for (const c of cappedCats) children.set(c.key, c);
+  for (const c of cappedLeaves) children.set(c.key, c);
+  return { ...node, children };
 }
 
 /**
- * Aggregates transactions into a 5-tier Sankey: income-recipient -> income-category
- * -> "Budget" hub -> expense-category -> expense-recipient, mirroring sankey-maker's
- * buildSankey(). Category colors are assigned by first-occurrence order so they stay
- * stable across timeframe changes.
+ * Walks a capped tree, emitting a Sankey node+link per tree node. `rawLevel`
+ * counts hops from the top-level category (0-indexed) and drives both the
+ * color fade (deeper = more transparent) and the eventual column depth, which
+ * is resolved afterwards relative to the budget hub.
+ */
+function flattenTree(
+  node: CatTreeNode,
+  prefix: string,
+  path: string[],
+  parentName: string | null,
+  rawLevel: number,
+  baseColor: string,
+  isExpense: boolean,
+  nodes: SankeyNode[],
+  links: SankeyLink[],
+  rawLevelByName: Map<string, number>
+) {
+  const name = `${prefix}:${path.join(">")}`;
+  const isLeaf = node.children.size === 0;
+  const alpha = ALPHA_STEPS[Math.min(rawLevel, ALPHA_STEPS.length - 1)];
+  nodes.push({
+    name,
+    display: node.display,
+    total: node.amount,
+    depth: 0, // placeholder, resolved after the whole graph is built
+    itemStyle: { color: alpha >= 1 ? baseColor : withAlpha(baseColor, alpha), borderColor: "transparent" },
+    ...(isExpense && isLeaf ? { label: { position: "left" as const } } : {}),
+  });
+  rawLevelByName.set(name, rawLevel);
+  if (parentName) {
+    links.push(
+      isExpense
+        ? { source: parentName, target: name, value: node.amount }
+        : { source: name, target: parentName, value: node.amount }
+    );
+  }
+  for (const child of node.children.values()) {
+    flattenTree(child, prefix, [...path, child.key], name, rawLevel + 1, baseColor, isExpense, nodes, links, rawLevelByName);
+  }
+}
+
+/**
+ * Aggregates transactions into a Sankey rooted on a "Budget" hub: income
+ * category chains (category0 -> category1 -> category2 -> recipient, skipping
+ * empty levels) flow in from the left, expense chains flow out to the right.
+ * Category colors are assigned by first-occurrence order (top-level only) so
+ * they stay stable across timeframe changes; deeper nodes inherit their
+ * top-level ancestor's hue at decreasing opacity.
  */
 export function buildSankey(transactions: Transaction[]): SankeyGraph {
   const catIndex = new Map<string, number>();
@@ -95,93 +208,32 @@ export function buildSankey(transactions: Transaction[]): SankeyGraph {
     return SERIES_COLORS[catIndex.get(cat)! % SERIES_COLORS.length];
   };
 
-  // Pass 1: raw category totals per direction, then cap to MAX_CATEGORIES (+ "Sonstige").
-  const inCatRaw = new Map<string, number>();
-  const outCatRaw = new Map<string, number>();
-  for (const t of transactions) {
-    const cat = t.category0 ?? "Unkategorisiert";
-    const amount = Math.abs(t.amountCents) / 100;
-    if (t.direction === "Einnahme") add(inCatRaw, cat, amount);
-    else add(outCatRaw, cat, amount);
-  }
-  const { result: inCat, keyMap: inCatMap } = capWithOther(inCatRaw, MAX_CATEGORIES);
-  const { result: outCat, keyMap: outCatMap } = capWithOther(outCatRaw, MAX_CATEGORIES);
-
-  // Pass 2: leaf (recipient) totals grouped under the final (post-cap) category,
-  // then cap each category's leaves to MAX_LEAVES_PER_CATEGORY (+ "Sonstige").
-  const inLeafByCat = new Map<string, Map<string, number>>();
-  const outLeafByCat = new Map<string, Map<string, number>>();
-  for (const t of transactions) {
-    const cat = t.category0 ?? "Unkategorisiert";
-    const recipient = t.recipientClean ?? t.recipientRaw;
-    const amount = Math.abs(t.amountCents) / 100;
-    if (t.direction === "Einnahme") {
-      const finalCat = inCatMap.get(cat)!;
-      if (!inLeafByCat.has(finalCat)) inLeafByCat.set(finalCat, new Map());
-      add(inLeafByCat.get(finalCat)!, recipient, amount);
-    } else {
-      const finalCat = outCatMap.get(cat)!;
-      if (!outLeafByCat.has(finalCat)) outLeafByCat.set(finalCat, new Map());
-      add(outLeafByCat.get(finalCat)!, recipient, amount);
-    }
-  }
-
-  const inLeaf = new Map<string, number>();
-  for (const [finalCat, recipients] of inLeafByCat) {
-    const { result } = capWithOther(recipients, MAX_LEAVES_PER_CATEGORY);
-    for (const [recipient, sum] of result) inLeaf.set(`${recipient}|${finalCat}`, sum);
-  }
-  const outLeaf = new Map<string, number>();
-  for (const [finalCat, recipients] of outLeafByCat) {
-    const { result } = capWithOther(recipients, MAX_LEAVES_PER_CATEGORY);
-    for (const [recipient, sum] of result) outLeaf.set(`${recipient}|${finalCat}`, sum);
-  }
+  const inTree = capTree(buildTree(transactions, "Einnahme"), true);
+  const outTree = capTree(buildTree(transactions, "Ausgabe"), true);
 
   const nodes: SankeyNode[] = [];
   const links: SankeyLink[] = [];
+  const rawLevelByName = new Map<string, number>();
 
-  const totalIn = [...inCat.values()].reduce((a, b) => a + b, 0);
-  const totalOut = [...outCat.values()].reduce((a, b) => a + b, 0);
+  for (const cat of inTree.children.values()) {
+    flattenTree(cat, "in", [cat.key], "budget", 0, catColor(cat.key), false, nodes, links, rawLevelByName);
+  }
+  for (const cat of outTree.children.values()) {
+    flattenTree(cat, "out", [cat.key], "budget", 0, catColor(cat.key), true, nodes, links, rawLevelByName);
+  }
+
+  const totalIn = inTree.amount;
+  const totalOut = outTree.amount;
+  const hubDepth = Math.max(0, ...[...rawLevelByName.entries()].filter(([n]) => n.startsWith("in:")).map(([, l]) => l + 1));
 
   nodes.push({
     name: "budget",
     display: "Budget",
     total: Math.max(totalIn, totalOut),
-    depth: 2,
+    depth: hubDepth,
     itemStyle: { color: HUB_COLOR, borderColor: "transparent" },
+    ...(totalOut === 0 && totalIn > 0 ? { label: { position: "left" as const } } : {}),
   });
-
-  for (const [cat, sum] of inCat) {
-    nodes.push({
-      name: `ik:${cat}`,
-      display: cat,
-      total: sum,
-      depth: 1,
-      itemStyle: { color: catColor(cat), borderColor: "transparent" },
-    });
-    links.push({ source: `ik:${cat}`, target: "budget", value: sum });
-  }
-  for (const [key, sum] of inLeaf) {
-    const [recipient, cat] = key.split("|");
-    nodes.push({
-      name: `iq:${key}`,
-      display: recipient,
-      total: sum,
-      depth: 0,
-      itemStyle: { color: withAlpha(catColor(cat), 0.72), borderColor: "transparent" },
-    });
-    links.push({ source: `iq:${key}`, target: `ik:${cat}`, value: sum });
-  }
-  for (const [cat, sum] of outCat) {
-    nodes.push({
-      name: `ok:${cat}`,
-      display: cat,
-      total: sum,
-      depth: 3,
-      itemStyle: { color: catColor(cat), borderColor: "transparent" },
-    });
-    links.push({ source: "budget", target: `ok:${cat}`, value: sum });
-  }
 
   const surplus = totalIn - totalOut;
   if (surplus > 0) {
@@ -189,29 +241,17 @@ export function buildSankey(transactions: Transaction[]): SankeyGraph {
       name: "surplus",
       display: "Überschuss",
       total: surplus,
-      depth: 3,
+      depth: hubDepth + 1,
       itemStyle: { color: SURPLUS_COLOR, borderColor: "transparent" },
     });
     links.push({ source: "budget", target: "surplus", value: surplus });
   }
-  for (const [key, sum] of outLeaf) {
-    const [recipient, cat] = key.split("|");
-    nodes.push({
-      name: `oz:${key}`,
-      display: recipient,
-      total: sum,
-      depth: 4,
-      itemStyle: { color: withAlpha(catColor(cat), 0.72), borderColor: "transparent" },
-      label: { position: "left" },
-    });
-    links.push({ source: `ok:${cat}`, target: `oz:${key}`, value: sum });
-  }
 
-  // Only-income or only-expense data: collapse unused depths so the diagram
-  // still uses the full chart width instead of clustering on one side.
-  if (inCat.size === 0) for (const node of nodes) node.depth = Math.max(0, node.depth - 2);
-  if (outCat.size === 0 && inCat.size > 0) {
-    for (const node of nodes) if (node.name === "budget") node.label = { position: "left" };
+  for (const node of nodes) {
+    if (node.name === "budget" || node.name === "surplus") continue;
+    const rawLevel = rawLevelByName.get(node.name)!;
+    const isExpense = node.name.startsWith("out:");
+    node.depth = isExpense ? hubDepth + rawLevel + 1 : hubDepth - rawLevel - 1;
   }
 
   return { nodes, links };
