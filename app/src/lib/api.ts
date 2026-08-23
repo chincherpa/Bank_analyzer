@@ -44,15 +44,9 @@ export interface TransactionFilter {
   maxAmountCents?: number;
 }
 
-export interface UpdateCategoryInput {
+export interface UpdateRecipientInput {
   transactionId: number;
   recipientClean: string;
-  category0: string;
-  category1?: string | null;
-  category2?: string | null;
-  isFixed: boolean;
-  flowType?: string | null;
-  updateRule: boolean;
 }
 
 export interface MonthlyBucket {
@@ -111,15 +105,44 @@ export interface ImportSummary {
   skipped: { line: number; reason: string }[];
 }
 
-export const initDb = () => invoke<{ seeded: boolean; transactionCount: number }>("init_db");
+export interface SeedSummary {
+  aliasesLoaded: number;
+  rulesLoaded: number;
+  transactionsLoaded: number;
+  transactionsSkipped: number;
+}
+
+export interface InitResult {
+  seeded: boolean;
+  transactionCount: number;
+  // Only present on the run that actually seeded the database.
+  seedSummary: SeedSummary | null;
+}
+
+export interface PreviewRow {
+  bookingDay: string;
+  amountCents: number;
+  recipientRaw: string;
+  recipientClean: string | null;
+  category0: string | null;
+  category1: string | null;
+  category2: string | null;
+  categorySource: "seed" | "rule" | "fuzzy" | "manual" | null;
+  isFixed: boolean;
+  flowType: string | null;
+}
+
+export const initDb = () => invoke<InitResult>("init_db");
+
+export const previewCsvImport = (path: string) => invoke<PreviewRow[]>("preview_csv_import", { path });
 
 export const importCsvFile = (path: string) => invoke<ImportSummary>("import_csv_file", { path });
 
 export const getTransactions = (filter: TransactionFilter) =>
   invoke<Transaction[]>("get_transactions", { filter });
 
-export const updateTransactionCategory = (input: UpdateCategoryInput) =>
-  invoke<void>("update_transaction_category", { input });
+export const updateTransactionRecipient = (input: UpdateRecipientInput) =>
+  invoke<void>("update_transaction_recipient", { input });
 
 export const updateTransactionNote = (transactionId: number, note: string | null) =>
   invoke<void>("update_transaction_note", { input: { transactionId, note } });
@@ -131,6 +154,12 @@ export const getCategoryRules = () => invoke<CategoryRule[]>("get_category_rules
 
 export const upsertCategoryRule = (rule: CategoryRule) =>
   invoke<void>("upsert_category_rule", { rule });
+
+export const deleteCategoryRule = (id: number) =>
+  invoke<void>("delete_category_rule", { id });
+
+export const getRecipientTransactionCounts = () =>
+  invoke<Record<string, number>>("get_recipient_transaction_counts");
 
 export const listImportBatches = () => invoke<ImportBatch[]>("list_import_batches");
 

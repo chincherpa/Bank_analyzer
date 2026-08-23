@@ -3,6 +3,7 @@
 node_modules/
 target/
 dist/
+portable/
 *.log
 *.xlsm
 *.csv

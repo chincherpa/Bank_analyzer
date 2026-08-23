@@ -1,8 +1,11 @@
 use rusqlite::Connection;
+use serde::Serialize;
 use crate::models::CategoryRule;
 use crate::db;
 use crate::import::dedup::compute_hash;
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SeedSummary {
     pub aliases_loaded: i64,
     pub rules_loaded: i64,

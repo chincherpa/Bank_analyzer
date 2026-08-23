@@ -48,6 +48,31 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !has_note {
         conn.execute("ALTER TABLE transactions ADD COLUMN note TEXT", [])?;
     }
+    backfill_category_rules_from_transactions(conn)?;
+    Ok(())
+}
+
+// Categories are now resolved live from category_rules by recipient_clean (see
+// get_transactions_impl) instead of being read from the per-transaction category_0/1/2
+// snapshot. Older rows may carry a category that was saved without "Regel merken"
+// checked, so no rule exists for their recipient yet — without this backfill those
+// categories would silently disappear the first time this runs. Idempotent: only
+// inserts a rule for a recipient_clean that doesn't already have one, using each
+// recipient's most recently categorized transaction as the source.
+fn backfill_category_rules_from_transactions(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "INSERT INTO category_rules (recipient_clean, category_0, category_1, category_2, is_fixed, flow_type)
+         SELECT t.recipient_clean, t.category_0, t.category_1, t.category_2, t.is_fixed, t.flow_type
+         FROM transactions t
+         JOIN (
+             SELECT recipient_clean, MAX(id) AS max_id
+             FROM transactions
+             WHERE recipient_clean IS NOT NULL AND category_0 IS NOT NULL
+             GROUP BY recipient_clean
+         ) latest ON latest.recipient_clean = t.recipient_clean AND latest.max_id = t.id
+         WHERE NOT EXISTS (SELECT 1 FROM category_rules cr WHERE cr.recipient_clean = t.recipient_clean)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -80,6 +105,16 @@ pub fn insert_transaction(conn: &Connection, tx: &NewTransaction) -> Result<Opti
         Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::ConstraintViolation => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+pub fn load_dedup_hashes(conn: &Connection) -> Result<std::collections::HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT dedup_hash FROM transactions")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut set = std::collections::HashSet::new();
+    for r in rows {
+        set.insert(r?);
+    }
+    Ok(set)
 }
 
 pub fn load_aliases(conn: &Connection) -> Result<HashMap<String, String>> {
@@ -125,7 +160,33 @@ pub fn upsert_alias(conn: &Connection, raw_pattern: &str, recipient_clean: &str)
     Ok(())
 }
 
+pub fn count_transactions_by_recipient(conn: &Connection) -> Result<HashMap<String, i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT recipient_clean, COUNT(*) FROM transactions WHERE recipient_clean IS NOT NULL GROUP BY recipient_clean",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+    let mut map = HashMap::new();
+    for r in rows {
+        let (k, v) = r?;
+        map.insert(k, v);
+    }
+    Ok(map)
+}
+
+pub fn delete_rule(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute("DELETE FROM category_rules WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+fn trim_opt(value: &Option<String>) -> Option<String> {
+    value.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 pub fn upsert_rule(conn: &Connection, rule: &CategoryRule) -> Result<()> {
+    let recipient_clean = rule.recipient_clean.trim();
+    let category_0 = rule.category_0.trim();
+    let category_1 = trim_opt(&rule.category_1);
+    let category_2 = trim_opt(&rule.category_2);
     conn.execute(
         "INSERT INTO category_rules (recipient_clean, category_0, category_1, category_2, is_fixed, flow_type)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -135,7 +196,7 @@ pub fn upsert_rule(conn: &Connection, rule: &CategoryRule) -> Result<()> {
             category_2 = excluded.category_2,
             is_fixed = excluded.is_fixed,
             flow_type = excluded.flow_type",
-        params![rule.recipient_clean, rule.category_0, rule.category_1, rule.category_2, rule.is_fixed as i64, rule.flow_type],
+        params![recipient_clean, category_0, category_1, category_2, rule.is_fixed as i64, rule.flow_type],
     )?;
     Ok(())
 }
@@ -176,6 +237,43 @@ mod tests {
     }
 
     #[test]
+    fn migrate_backfills_category_rules_from_existing_transactions_without_a_rule() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        insert_transaction(&conn, &sample_tx("hash-backfill")).unwrap();
+        // category_rules is still empty here: sample_tx's category was saved directly
+        // on the transaction, as if "Regel merken" had never been checked.
+        assert!(load_rules(&conn).unwrap().is_empty());
+
+        migrate(&conn).unwrap();
+
+        let rules = load_rules(&conn).unwrap();
+        let rule = rules.get("SSB Flora").expect("backfill should create a rule for SSB Flora");
+        assert_eq!(rule.category_0, "Kids");
+        assert_eq!(rule.category_1.as_deref(), Some("\u{d6}PNV"));
+        assert_eq!(rule.flow_type.as_deref(), Some("Offline"));
+    }
+
+    #[test]
+    fn migrate_does_not_overwrite_an_existing_rule() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        insert_transaction(&conn, &sample_tx("hash-existing")).unwrap();
+        upsert_rule(&conn, &CategoryRule {
+            id: 0,
+            recipient_clean: "SSB Flora".into(),
+            category_0: "ManuallyChosen".into(),
+            category_1: None,
+            category_2: None,
+            is_fixed: true,
+            flow_type: None,
+        }).unwrap();
+
+        migrate(&conn).unwrap();
+
+        let rules = load_rules(&conn).unwrap();
+        assert_eq!(rules.get("SSB Flora").unwrap().category_0, "ManuallyChosen");
+    }
+
+    #[test]
     fn open_creates_schema_and_starts_empty() {
         let conn = open(Path::new(":memory:")).unwrap();
         assert_eq!(transaction_count(&conn).unwrap(), 0);
@@ -189,6 +287,18 @@ mod tests {
         let id2 = insert_transaction(&conn, &sample_tx("hash-a")).unwrap();
         assert_eq!(id2, None);
         assert_eq!(transaction_count(&conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn load_dedup_hashes_returns_all_existing_hashes() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        insert_transaction(&conn, &sample_tx("hash-a")).unwrap();
+        insert_transaction(&conn, &sample_tx("hash-b")).unwrap();
+
+        let hashes = load_dedup_hashes(&conn).unwrap();
+        assert_eq!(hashes.len(), 2);
+        assert!(hashes.contains("hash-a"));
+        assert!(hashes.contains("hash-b"));
     }
 
     #[test]

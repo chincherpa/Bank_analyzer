@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import * as echarts from "echarts";
+// Tree-shaken echarts build: pulling in all of `echarts` costs ~1 MB, of which
+// this view only needs the sankey chart, tooltips and the canvas renderer.
+import * as echarts from "echarts/core";
+import { SankeyChart } from "echarts/charts";
+import { TooltipComponent } from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
+import type { EChartsType } from "echarts/core";
+
+echarts.use([SankeyChart, TooltipComponent, CanvasRenderer]);
 import { getTransactions } from "../lib/api";
 import { buildSankey, descendantNames, optionFromGraph, subgraph, type SankeyGraph } from "../lib/sankey";
 import { useTimeframeStore } from "../lib/timeframe";
@@ -14,7 +22,7 @@ export function SankeyDiagram() {
   });
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const chartRef = useRef<echarts.ECharts | null>(null);
+  const chartRef = useRef<EChartsType | null>(null);
   const graphRef = useRef<SankeyGraph | null>(null);
   // Mirrors `focus` so the click handler (registered once, see below) always sees
   // the current value without needing to re-subscribe on every focus change.

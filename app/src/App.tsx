@@ -10,6 +10,7 @@ import { Import } from "./views/Import";
 import { CategoryManagement } from "./views/CategoryManagement";
 import { SankeyDiagram } from "./views/SankeyDiagram";
 import { DuplicateFinder } from "./views/DuplicateFinder";
+import { FixedCosts } from "./views/FixedCosts";
 import "./App.css";
 
 const queryClient = new QueryClient();
@@ -32,12 +33,13 @@ function Nav() {
     <nav className="app-nav">
       <NavLink to="/" end>Dashboard</NavLink>
       <NavLink to="/transactions">Transaktionen</NavLink>
-      <NavLink to="/trends">Kategorie-Trends</NavLink>
       <NavLink to="/sankey">Sankey-Diagramm</NavLink>
+      <NavLink to="/trends">Kategorie-Trends</NavLink>
+      <NavLink to="/fixed">Fixkosten</NavLink>
       <NavLink to="/recurring">Wiederkehrend</NavLink>
-      <NavLink to="/import">Import</NavLink>
-      <NavLink to="/categories">Kategorien</NavLink>
       <NavLink to="/duplicates">Duplikate finden</NavLink>
+      <NavLink to="/categories">Kategorien</NavLink>
+      <NavLink to="/import">Import</NavLink>
       <button className="app-nav-reload" onClick={handleReload} disabled={reloading}>
         {reloading ? "Lädt..." : "DB neu laden"}
       </button>
@@ -74,6 +76,7 @@ function App() {
               <Route path="/trends" element={<CategoryTrends />} />
               <Route path="/sankey" element={<SankeyDiagram />} />
               <Route path="/recurring" element={<Recurring />} />
+              <Route path="/fixed" element={<FixedCosts />} />
               <Route path="/import" element={<Import />} />
               <Route path="/categories" element={<CategoryManagement />} />
               <Route path="/duplicates" element={<DuplicateFinder />} />

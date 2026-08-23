@@ -46,14 +46,6 @@ pub struct CategoryRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RecipientAlias {
-    pub id: i64,
-    pub raw_pattern: String,
-    pub recipient_clean: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ImportBatch {
     pub id: i64,
     pub filename: String,

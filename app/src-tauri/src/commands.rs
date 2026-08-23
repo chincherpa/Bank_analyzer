@@ -7,20 +7,25 @@ use crate::{db, import, AppState};
 pub struct InitResult {
     pub seeded: bool,
     pub transaction_count: i64,
+    /// Only present on the run that actually seeded the database.
+    pub seed_summary: Option<import::seed::SeedSummary>,
 }
 
 #[tauri::command]
 pub fn init_db(state: State<AppState>) -> Result<InitResult, String> {
     let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let count_before = db::transaction_count(&conn).map_err(|e| e.to_string())?;
-    if count_before == 0 {
-        import::seed::run_seed(&conn)?;
-    }
+    let seed_summary = if count_before == 0 {
+        Some(import::seed::run_seed(&conn)?)
+    } else {
+        None
+    };
     import::seed::backfill_notes(&conn)?;
     let count_after = db::transaction_count(&conn).map_err(|e| e.to_string())?;
     Ok(InitResult {
         seeded: count_before == 0,
         transaction_count: count_after,
+        seed_summary,
     })
 }
 
@@ -137,6 +142,55 @@ pub fn import_csv_file(state: State<AppState>, path: String) -> Result<ImportSum
     })
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewRow {
+    pub booking_day: String,
+    pub amount_cents: i64,
+    pub recipient_raw: String,
+    pub recipient_clean: Option<String>,
+    pub category_0: Option<String>,
+    pub category_1: Option<String>,
+    pub category_2: Option<String>,
+    pub category_source: Option<String>,
+    pub is_fixed: bool,
+    pub flow_type: Option<String>,
+}
+
+/// Read-only: parses the CSV and resolves categories exactly like `import_csv_file`,
+/// but writes nothing. Rows already present in the DB (by dedup_hash) are left out
+/// so the preview only shows what a click on "Importieren" would actually insert.
+#[tauri::command]
+pub fn preview_csv_import(state: State<AppState>, path: String) -> Result<Vec<PreviewRow>, String> {
+    let outcome = import::parser::parse_raw_export(std::path::Path::new(&path))?;
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let aliases = db::load_aliases(&conn).map_err(|e| e.to_string())?;
+    let rules = db::load_rules(&conn).map_err(|e| e.to_string())?;
+    let mut seen_hashes = db::load_dedup_hashes(&conn).map_err(|e| e.to_string())?;
+
+    let mut preview = Vec::new();
+    for row in &outcome.rows {
+        if !seen_hashes.insert(row.dedup_hash.clone()) {
+            continue;
+        }
+        let cat = import::matcher::categorize(&row.recipient_raw, &aliases, &rules, 0.85);
+        preview.push(PreviewRow {
+            booking_day: row.booking_day.clone(),
+            amount_cents: row.amount_cents,
+            recipient_raw: row.recipient_raw.clone(),
+            recipient_clean: cat.recipient_clean,
+            category_0: cat.category_0,
+            category_1: cat.category_1,
+            category_2: cat.category_2,
+            category_source: cat.source,
+            is_fixed: cat.is_fixed,
+            flow_type: cat.flow_type,
+        });
+    }
+    Ok(preview)
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TransactionFilter {
@@ -159,91 +213,100 @@ pub fn get_transactions(state: State<AppState>, filter: TransactionFilter) -> Re
     get_transactions_impl(&conn, &filter)
 }
 
+// Categories, is_fixed and flow_type are resolved live from category_rules by
+// recipient_clean (the "Kategorien" tab) instead of the per-transaction snapshot
+// columns, so a rule edit or a recipient reassignment takes effect immediately
+// everywhere without touching every transaction row.
+const TRANSACTION_SELECT: &str = "SELECT t.id, t.account_number, t.booking_datetime, t.booking_day, t.value_date, t.amount_cents, t.booking_key, t.booking_type, t.recipient_raw, t.recipient_iban, t.recipient_bic, t.creditor_id, t.mandate_ref, t.mandate_date, t.purpose, t.recipient_clean, cr.category_0, cr.category_1, cr.category_2, COALESCE(cr.is_fixed, 0), cr.flow_type, t.direction, t.dedup_hash, t.category_source, t.source_file, t.imported_at, t.note FROM transactions t LEFT JOIN category_rules cr ON cr.recipient_clean = t.recipient_clean";
+
+fn row_to_transaction(row: &rusqlite::Row) -> rusqlite::Result<crate::models::Transaction> {
+    Ok(crate::models::Transaction {
+        id: row.get(0)?,
+        account_number: row.get(1)?,
+        booking_datetime: row.get(2)?,
+        booking_day: row.get(3)?,
+        value_date: row.get(4)?,
+        amount_cents: row.get(5)?,
+        booking_key: row.get(6)?,
+        booking_type: row.get(7)?,
+        recipient_raw: row.get(8)?,
+        recipient_iban: row.get(9)?,
+        recipient_bic: row.get(10)?,
+        creditor_id: row.get(11)?,
+        mandate_ref: row.get(12)?,
+        mandate_date: row.get(13)?,
+        purpose: row.get(14)?,
+        recipient_clean: row.get(15)?,
+        category_0: row.get(16)?,
+        category_1: row.get(17)?,
+        category_2: row.get(18)?,
+        is_fixed: row.get::<_, i64>(19)? != 0,
+        flow_type: row.get(20)?,
+        direction: row.get(21)?,
+        dedup_hash: row.get(22)?,
+        category_source: row.get(23)?,
+        source_file: row.get(24)?,
+        imported_at: row.get(25)?,
+        note: row.get(26)?,
+    })
+}
+
 fn get_transactions_impl(conn: &rusqlite::Connection, filter: &TransactionFilter) -> Result<Vec<crate::models::Transaction>, String> {
-    let mut sql = String::from("SELECT id, account_number, booking_datetime, booking_day, value_date, amount_cents, booking_key, booking_type, recipient_raw, recipient_iban, recipient_bic, creditor_id, mandate_ref, mandate_date, purpose, recipient_clean, category_0, category_1, category_2, is_fixed, flow_type, direction, dedup_hash, category_source, source_file, imported_at, note FROM transactions WHERE 1=1");
+    let mut sql = String::from(TRANSACTION_SELECT);
+    sql.push_str(" WHERE 1=1");
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
     if let Some(v) = &filter.from_date {
-        sql.push_str(" AND booking_day >= ?");
+        sql.push_str(" AND t.booking_day >= ?");
         params.push(Box::new(v.clone()));
     }
     if let Some(v) = &filter.to_date {
-        sql.push_str(" AND booking_day <= ?");
+        sql.push_str(" AND t.booking_day <= ?");
         params.push(Box::new(v.clone()));
     }
     if let Some(v) = &filter.category_0 {
-        sql.push_str(" AND category_0 = ?");
+        sql.push_str(" AND cr.category_0 = ?");
         params.push(Box::new(v.clone()));
     }
     if let Some(v) = &filter.category_1 {
-        sql.push_str(" AND category_1 = ?");
+        sql.push_str(" AND cr.category_1 = ?");
         params.push(Box::new(v.clone()));
     }
     if let Some(v) = &filter.category_2 {
-        sql.push_str(" AND category_2 = ?");
+        sql.push_str(" AND cr.category_2 = ?");
         params.push(Box::new(v.clone()));
     }
     if let Some(v) = &filter.recipient_search {
-        sql.push_str(" AND (recipient_raw LIKE ? OR recipient_clean LIKE ?)");
+        sql.push_str(" AND (t.recipient_raw LIKE ? OR t.recipient_clean LIKE ?)");
         let pattern = format!("%{v}%");
         params.push(Box::new(pattern.clone()));
         params.push(Box::new(pattern));
     }
     if let Some(v) = &filter.note_search {
-        sql.push_str(" AND note LIKE ?");
+        sql.push_str(" AND t.note LIKE ?");
         params.push(Box::new(format!("%{v}%")));
     }
     if let Some(v) = filter.is_fixed {
-        sql.push_str(" AND is_fixed = ?");
+        sql.push_str(" AND COALESCE(cr.is_fixed, 0) = ?");
         params.push(Box::new(v as i64));
     }
     if let Some(true) = filter.needs_review {
-        sql.push_str(" AND (category_source IS NULL OR category_source = 'fuzzy')");
+        sql.push_str(" AND (t.category_source IS NULL OR t.category_source = 'fuzzy' OR cr.category_0 IS NULL)");
     }
     if let Some(v) = filter.min_amount_cents {
-        sql.push_str(" AND amount_cents >= ?");
+        sql.push_str(" AND t.amount_cents >= ?");
         params.push(Box::new(v));
     }
     if let Some(v) = filter.max_amount_cents {
-        sql.push_str(" AND amount_cents <= ?");
+        sql.push_str(" AND t.amount_cents <= ?");
         params.push(Box::new(v));
     }
-    sql.push_str(" ORDER BY booking_day DESC, id DESC LIMIT 100000");
+    sql.push_str(" ORDER BY t.booking_day DESC, t.id DESC LIMIT 100000");
 
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|b| b.as_ref()).collect();
     let rows = stmt
-        .query_map(param_refs.as_slice(), |row| {
-            Ok(crate::models::Transaction {
-                id: row.get(0)?,
-                account_number: row.get(1)?,
-                booking_datetime: row.get(2)?,
-                booking_day: row.get(3)?,
-                value_date: row.get(4)?,
-                amount_cents: row.get(5)?,
-                booking_key: row.get(6)?,
-                booking_type: row.get(7)?,
-                recipient_raw: row.get(8)?,
-                recipient_iban: row.get(9)?,
-                recipient_bic: row.get(10)?,
-                creditor_id: row.get(11)?,
-                mandate_ref: row.get(12)?,
-                mandate_date: row.get(13)?,
-                purpose: row.get(14)?,
-                recipient_clean: row.get(15)?,
-                category_0: row.get(16)?,
-                category_1: row.get(17)?,
-                category_2: row.get(18)?,
-                is_fixed: row.get::<_, i64>(19)? != 0,
-                flow_type: row.get(20)?,
-                direction: row.get(21)?,
-                dedup_hash: row.get(22)?,
-                category_source: row.get(23)?,
-                source_file: row.get(24)?,
-                imported_at: row.get(25)?,
-                note: row.get(26)?,
-            })
-        })
+        .query_map(param_refs.as_slice(), row_to_transaction)
         .map_err(|e| e.to_string())?;
 
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
@@ -251,63 +314,40 @@ fn get_transactions_impl(conn: &rusqlite::Connection, filter: &TransactionFilter
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UpdateCategoryInput {
+pub struct UpdateRecipientInput {
     pub transaction_id: i64,
     pub recipient_clean: String,
-    pub category_0: String,
-    pub category_1: Option<String>,
-    pub category_2: Option<String>,
-    pub is_fixed: bool,
-    pub flow_type: Option<String>,
-    pub update_rule: bool, // if true, also upsert category_rules + recipient_aliases
 }
 
+// Only sets which recipient a transaction belongs to. Its category, is_fixed and
+// flow_type are never stored here — they're always resolved live from category_rules
+// by recipient_clean (see TRANSACTION_SELECT), so reassigning a transaction to an
+// existing recipient picks up that recipient's category immediately without asking
+// the user to re-enter it. To assign a category to a *new* recipient, upsert a
+// category_rules row via upsert_category_rule instead.
 #[tauri::command]
-pub fn update_transaction_category(state: State<AppState>, input: UpdateCategoryInput) -> Result<(), String> {
+pub fn update_transaction_recipient(state: State<AppState>, input: UpdateRecipientInput) -> Result<(), String> {
     let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    update_transaction_category_impl(&conn, &input)
+    update_transaction_recipient_impl(&conn, &input)
 }
 
-fn update_transaction_category_impl(conn: &rusqlite::Connection, input: &UpdateCategoryInput) -> Result<(), String> {
+fn update_transaction_recipient_impl(conn: &rusqlite::Connection, input: &UpdateRecipientInput) -> Result<(), String> {
+    let recipient_clean = input.recipient_clean.trim();
+    let recipient_raw: String = conn
+        .query_row("SELECT recipient_raw FROM transactions WHERE id = ?1", [input.transaction_id], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    let raw_key = recipient_raw.trim().to_lowercase();
+
+    // Every transaction with this raw recipient string is the same real-world
+    // payee, so correcting one corrects all of them — matching how the alias
+    // table (keyed by raw_pattern) already governs future imports.
     conn.execute(
-        "UPDATE transactions SET recipient_clean = ?1, category_0 = ?2, category_1 = ?3, category_2 = ?4, is_fixed = ?5, flow_type = ?6, category_source = 'manual' WHERE id = ?7",
-        rusqlite::params![
-            input.recipient_clean, input.category_0, input.category_1, input.category_2,
-            input.is_fixed as i64, input.flow_type, input.transaction_id
-        ],
+        "UPDATE transactions SET recipient_clean = ?1, category_source = 'manual'
+         WHERE LOWER(TRIM(recipient_raw)) = ?2",
+        rusqlite::params![recipient_clean, raw_key],
     ).map_err(|e| e.to_string())?;
 
-    if input.update_rule {
-        let recipient_raw: String = conn
-            .query_row("SELECT recipient_raw FROM transactions WHERE id = ?1", [input.transaction_id], |row| row.get(0))
-            .map_err(|e| e.to_string())?;
-        db::upsert_alias(conn, &recipient_raw.trim().to_lowercase(), &input.recipient_clean).map_err(|e| e.to_string())?;
-        let rule = crate::models::CategoryRule {
-            id: 0,
-            recipient_clean: input.recipient_clean.clone(),
-            category_0: input.category_0.clone(),
-            category_1: input.category_1.clone(),
-            category_2: input.category_2.clone(),
-            is_fixed: input.is_fixed,
-            flow_type: input.flow_type.clone(),
-        };
-        db::upsert_rule(conn, &rule).map_err(|e| e.to_string())?;
-
-        // Retroactively apply the newly learned rule to every OTHER still-unreviewed
-        // transaction from the same recipient, so the user doesn't have to repeat the
-        // same edit for every sibling transaction (e.g. multiple Aldi purchases).
-        conn.execute(
-            "UPDATE transactions
-             SET recipient_clean = ?1, category_0 = ?2, category_1 = ?3, category_2 = ?4, is_fixed = ?5, flow_type = ?6, category_source = 'rule'
-             WHERE lower(trim(recipient_raw)) = lower(trim(?7))
-               AND id != ?8
-               AND (category_source IS NULL OR category_source = 'fuzzy')",
-            rusqlite::params![
-                input.recipient_clean, input.category_0, input.category_1, input.category_2,
-                input.is_fixed as i64, input.flow_type, recipient_raw, input.transaction_id
-            ],
-        ).map_err(|e| e.to_string())?;
-    }
+    db::upsert_alias(conn, &raw_key, recipient_clean).map_err(|e| e.to_string())?;
 
     Ok(())
 }
@@ -405,8 +445,9 @@ pub fn get_dashboard_stats(state: State<AppState>, filter: StatsFilter) -> Resul
     }).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
 
     let mut cat_stmt = conn.prepare(
-        "SELECT COALESCE(category_0, 'Unkategorisiert'), SUM(-amount_cents)
-         FROM transactions WHERE booking_day BETWEEN ?1 AND ?2 AND amount_cents < 0
+        "SELECT COALESCE(cr.category_0, 'Unkategorisiert'), SUM(-t.amount_cents)
+         FROM transactions t LEFT JOIN category_rules cr ON cr.recipient_clean = t.recipient_clean
+         WHERE t.booking_day BETWEEN ?1 AND ?2 AND t.amount_cents < 0
          GROUP BY 1 ORDER BY 2 DESC"
     ).map_err(|e| e.to_string())?;
     let by_category_0 = cat_stmt.query_map(rusqlite::params![from, to], |row| {
@@ -415,9 +456,10 @@ pub fn get_dashboard_stats(state: State<AppState>, filter: StatsFilter) -> Resul
 
     let (fixed_cents, variable_cents): (i64, i64) = conn.query_row(
         "SELECT
-            COALESCE(SUM(CASE WHEN is_fixed = 1 AND amount_cents < 0 THEN -amount_cents ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN is_fixed = 0 AND amount_cents < 0 THEN -amount_cents ELSE 0 END), 0)
-         FROM transactions WHERE booking_day BETWEEN ?1 AND ?2",
+            COALESCE(SUM(CASE WHEN COALESCE(cr.is_fixed, 0) = 1 AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN COALESCE(cr.is_fixed, 0) = 0 AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END), 0)
+         FROM transactions t LEFT JOIN category_rules cr ON cr.recipient_clean = t.recipient_clean
+         WHERE t.booking_day BETWEEN ?1 AND ?2",
         rusqlite::params![from, to],
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).map_err(|e| e.to_string())?;
@@ -455,6 +497,18 @@ pub fn get_category_rules(state: State<AppState>) -> Result<Vec<crate::models::C
 pub fn upsert_category_rule(state: State<AppState>, rule: crate::models::CategoryRule) -> Result<(), String> {
     let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     db::upsert_rule(&conn, &rule).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_category_rule(state: State<AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    db::delete_rule(&conn, id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_recipient_transaction_counts(state: State<AppState>) -> Result<std::collections::HashMap<String, i64>, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    db::count_transactions_by_recipient(&conn).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -504,50 +558,17 @@ pub fn find_duplicate_groups(state: State<AppState>, criteria: DuplicateCriteria
     let where_clause = group_cols
         .iter()
         .enumerate()
-        .map(|(i, c)| format!("{c} = ?{}", i + 1))
+        .map(|(i, c)| format!("t.{c} = ?{}", i + 1))
         .collect::<Vec<_>>()
         .join(" AND ");
-    let member_sql = format!(
-        "SELECT id, account_number, booking_datetime, booking_day, value_date, amount_cents, booking_key, booking_type, recipient_raw, recipient_iban, recipient_bic, creditor_id, mandate_ref, mandate_date, purpose, recipient_clean, category_0, category_1, category_2, is_fixed, flow_type, direction, dedup_hash, category_source, source_file, imported_at, note
-         FROM transactions WHERE {where_clause} ORDER BY id DESC"
-    );
+    let member_sql = format!("{TRANSACTION_SELECT} WHERE {where_clause} ORDER BY t.id DESC");
     let mut member_stmt = conn.prepare(&member_sql).map_err(|e| e.to_string())?;
 
     let mut groups = Vec::with_capacity(group_keys.len());
     for key in &group_keys {
         let params: Vec<&dyn rusqlite::ToSql> = key.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
         let rows = member_stmt
-            .query_map(params.as_slice(), |row| {
-                Ok(crate::models::Transaction {
-                    id: row.get(0)?,
-                    account_number: row.get(1)?,
-                    booking_datetime: row.get(2)?,
-                    booking_day: row.get(3)?,
-                    value_date: row.get(4)?,
-                    amount_cents: row.get(5)?,
-                    booking_key: row.get(6)?,
-                    booking_type: row.get(7)?,
-                    recipient_raw: row.get(8)?,
-                    recipient_iban: row.get(9)?,
-                    recipient_bic: row.get(10)?,
-                    creditor_id: row.get(11)?,
-                    mandate_ref: row.get(12)?,
-                    mandate_date: row.get(13)?,
-                    purpose: row.get(14)?,
-                    recipient_clean: row.get(15)?,
-                    category_0: row.get(16)?,
-                    category_1: row.get(17)?,
-                    category_2: row.get(18)?,
-                    is_fixed: row.get::<_, i64>(19)? != 0,
-                    flow_type: row.get(20)?,
-                    direction: row.get(21)?,
-                    dedup_hash: row.get(22)?,
-                    category_source: row.get(23)?,
-                    source_file: row.get(24)?,
-                    imported_at: row.get(25)?,
-                    note: row.get(26)?,
-                })
-            })
+            .query_map(params.as_slice(), row_to_transaction)
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
@@ -585,4 +606,67 @@ pub fn list_import_batches(state: State<AppState>) -> Result<Vec<crate::models::
         })
     }).map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn sample_tx(hash: &str) -> db::NewTransaction {
+        db::NewTransaction {
+            account_number: "1242348989".into(),
+            booking_datetime: "2026-08-07T09:00:00".into(),
+            booking_day: "2026-08-07".into(),
+            value_date: Some("2026-08-07".into()),
+            amount_cents: -2420,
+            booking_key: None,
+            booking_type: None,
+            recipient_raw: "Karlshoehe/Olgastr.120/Stuttgart/DE".into(),
+            recipient_iban: None,
+            recipient_bic: None,
+            creditor_id: None,
+            mandate_ref: None,
+            mandate_date: None,
+            purpose: "".into(),
+            recipient_clean: None,
+            category_0: None,
+            category_1: None,
+            category_2: None,
+            is_fixed: false,
+            flow_type: None,
+            direction: "Ausgabe".into(),
+            dedup_hash: hash.into(),
+            category_source: None,
+            source_file: "test.csv".into(),
+            imported_at: "2026-08-19T00:00:00".into(),
+            note: None,
+        }
+    }
+
+    // Two bookings share the same raw recipient string but neither has a clean
+    // recipient yet (the scenario for an existing, previously-imported pair).
+    // Assigning a recipient/category to one of them via the UI is expected to
+    // apply to the sibling booking too, not just the row that was edited.
+    #[test]
+    fn update_transaction_recipient_updates_all_rows_sharing_the_raw_recipient() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        let id1 = db::insert_transaction(&conn, &sample_tx("hash-a")).unwrap().unwrap();
+        let id2 = db::insert_transaction(&conn, &sample_tx("hash-b")).unwrap().unwrap();
+
+        update_transaction_recipient_impl(&conn, &UpdateRecipientInput {
+            transaction_id: id1,
+            recipient_clean: "Karlshoehe".into(),
+        }).unwrap();
+
+        let txs = get_transactions_impl(&conn, &TransactionFilter::default()).unwrap();
+        let tx1 = txs.iter().find(|t| t.id == id1).unwrap();
+        let tx2 = txs.iter().find(|t| t.id == id2).unwrap();
+        assert_eq!(tx1.recipient_clean.as_deref(), Some("Karlshoehe"));
+        assert_eq!(
+            tx2.recipient_clean.as_deref(),
+            Some("Karlshoehe"),
+            "sibling transaction with the same raw recipient should be updated too"
+        );
+    }
 }
