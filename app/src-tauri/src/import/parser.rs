@@ -2,6 +2,7 @@ use std::path::Path;
 use crate::util::{parse_german_amount, parse_german_date, parse_german_datetime_to_iso, ParseError};
 use crate::import::dedup::compute_hash;
 
+#[derive(Debug)]
 pub struct ParsedRow {
     pub account_number: String,
     pub booking_datetime: String,
@@ -20,6 +21,7 @@ pub struct ParsedRow {
     pub dedup_hash: String,
 }
 
+#[derive(Debug)]
 pub struct ParseOutcome {
     pub rows: Vec<ParsedRow>,
     pub skipped: Vec<(usize, String)>,
@@ -43,6 +45,29 @@ pub fn parse_raw_export(path: &Path) -> Result<ParseOutcome, String> {
     let headers: Vec<String> = header.iter().map(|s| s.trim().to_string()).collect();
     let idx = |name: &str| headers.iter().position(|h| h == name);
 
+    for required_header in [
+        "Kontonummer",
+        "Datum/Zeit",
+        "Buchungstag",
+        "Wertstellung",
+        "Soll/Haben",
+        "Buchungsschl\u{fc}ssel",
+        "Buchungsart",
+        "Empf\u{e4}nger/Auftraggeber Name",
+        "Empf\u{e4}nger/Auftraggeber IBAN",
+        "Empf\u{e4}nger/Auftraggeber BIC",
+        "Glaeubiger-ID",
+        "Mandatsreferenz",
+        "Mandatsdatum",
+    ] {
+        let occurrences = headers.iter().filter(|header| header.as_str() == required_header).count();
+        match occurrences {
+            1 => {}
+            0 => return Err(format!("CSV-Pflichtspalte fehlt: {required_header}")),
+            _ => return Err(format!("CSV-Pflichtspalte ist mehrfach vorhanden: {required_header}")),
+        }
+    }
+
     let i_kontonummer = idx("Kontonummer").unwrap_or(0);
     let i_datum = idx("Datum/Zeit").unwrap_or(1);
     let i_buchungstag = idx("Buchungstag").unwrap_or(2);
@@ -62,6 +87,18 @@ pub fn parse_raw_export(path: &Path) -> Result<ParseOutcome, String> {
         .filter(|(_, h)| h.starts_with("Vwz"))
         .map(|(i, _)| i)
         .collect();
+    if vwz_indices.is_empty() {
+        return Err("CSV-Pflichtspalte fehlt: Vwz.*".to_string());
+    }
+    let end_to_end_count = headers
+        .iter()
+        .filter(|header| header.as_str() == "End-to-End-Identifikation")
+        .count();
+    match end_to_end_count {
+        1 => {}
+        0 => return Err("CSV-Pflichtspalte fehlt: End-to-End-Identifikation".to_string()),
+        _ => return Err("CSV-Pflichtspalte ist mehrfach vorhanden: End-to-End-Identifikation".to_string()),
+    }
 
     let get = |rec: &csv::StringRecord, i: usize| -> String {
         rec.get(i).unwrap_or("").trim().to_string()
@@ -133,7 +170,7 @@ pub fn parse_raw_export(path: &Path) -> Result<ParseOutcome, String> {
             .collect();
         let purpose = purpose_parts.join(" ");
 
-        let dedup_hash = compute_hash(&booking_day, amount_cents, &empfaenger, &purpose);
+        let dedup_hash = compute_hash(&account_number, &booking_datetime, amount_cents, &empfaenger, &purpose);
 
         rows.push(ParsedRow {
             account_number,
@@ -207,9 +244,9 @@ mod tests {
     fn skips_row_with_unparseable_amount_but_keeps_others() {
         let tmp = std::env::temp_dir().join(format!("bank_analyzer_test_bad_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
-        let header = "Kontonummer;Datum/Zeit;Buchungstag;Wertstellung;Soll/Haben;Buchungsschl\u{fc}ssel;Buchungsart;Empf\u{e4}nger/Auftraggeber Name;Empf\u{e4}nger/Auftraggeber IBAN;Empf\u{e4}nger/Auftraggeber BIC;Glaeubiger-ID;Mandatsreferenz;Mandatsdatum;Vwz.0\r\n";
-        let bad_row = "1242348989;01.04.2025 09:00;01.04.2025;01.04.2025;NOTANUMBER;22020;Gutschrift;Test;;;;;;x\r\n";
-        let good_row = "1242348989;01.04.2025 09:00;01.04.2025;01.04.2025;62,90;22020;Gutschrift;Test2;;;;;;y\r\n";
+        let header = "Kontonummer;Datum/Zeit;Buchungstag;Wertstellung;Soll/Haben;Buchungsschl\u{fc}ssel;Buchungsart;Empf\u{e4}nger/Auftraggeber Name;Empf\u{e4}nger/Auftraggeber IBAN;Empf\u{e4}nger/Auftraggeber BIC;Glaeubiger-ID;Mandatsreferenz;Mandatsdatum;Vwz.0;End-to-End-Identifikation\r\n";
+        let bad_row = "1242348989;01.04.2025 09:00;01.04.2025;01.04.2025;NOTANUMBER;22020;Gutschrift;Test;;;;;;x;\r\n";
+        let good_row = "1242348989;01.04.2025 09:00;01.04.2025;01.04.2025;62,90;22020;Gutschrift;Test2;;;;;;y;\r\n";
         let content = format!("{header}{bad_row}{good_row}");
         let (encoded, _, _) = encoding_rs::WINDOWS_1252.encode(&content);
         let path = tmp.join("bad.csv");
@@ -219,6 +256,34 @@ mod tests {
         assert_eq!(outcome.rows.len(), 1);
         assert_eq!(outcome.skipped.len(), 1);
         assert_eq!(outcome.rows[0].recipient_raw, "Test2");
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn rejects_a_csv_without_required_headers() {
+        let tmp = std::env::temp_dir().join(format!("bank_analyzer_test_headers_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join("missing_amount.csv");
+        std::fs::write(&path, "Kontonummer;Datum/Zeit;Buchungstag\r\n1234;01.04.2025 09:00;01.04.2025\r\n").unwrap();
+
+        let error = parse_raw_export(&path).unwrap_err();
+        assert_eq!(error, "CSV-Pflichtspalte fehlt: Wertstellung");
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn rejects_a_csv_without_purpose_columns() {
+        let tmp = std::env::temp_dir().join(format!("bank_analyzer_test_purpose_headers_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join("missing_purpose.csv");
+        let header = "Kontonummer;Datum/Zeit;Buchungstag;Wertstellung;Soll/Haben;Buchungsschl\u{fc}ssel;Buchungsart;Empf\u{e4}nger/Auftraggeber Name;Empf\u{e4}nger/Auftraggeber IBAN;Empf\u{e4}nger/Auftraggeber BIC;Glaeubiger-ID;Mandatsreferenz;Mandatsdatum;End-to-End-Identifikation\r\n";
+        let (encoded, _, _) = encoding_rs::WINDOWS_1252.encode(header);
+        std::fs::write(&path, &encoded).unwrap();
+
+        let error = parse_raw_export(&path).unwrap_err();
+        assert_eq!(error, "CSV-Pflichtspalte fehlt: Vwz.*");
 
         std::fs::remove_dir_all(&tmp).ok();
     }

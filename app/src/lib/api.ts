@@ -144,6 +144,9 @@ export const getTransactions = (filter: TransactionFilter) =>
 export const updateTransactionRecipient = (input: UpdateRecipientInput) =>
   invoke<void>("update_transaction_recipient", { input });
 
+export const upsertRecipientAlias = (recipientRaw: string, recipientClean: string) =>
+  invoke<void>("upsert_recipient_alias", { input: { recipientRaw, recipientClean } });
+
 export const updateTransactionNote = (transactionId: number, note: string | null) =>
   invoke<void>("update_transaction_note", { input: { transactionId, note } });
 

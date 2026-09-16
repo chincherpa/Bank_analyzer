@@ -57,3 +57,8 @@ CREATE TABLE IF NOT EXISTS import_batches (
     needs_review_count  INTEGER NOT NULL,
     skipped_count       INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS app_metadata (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);

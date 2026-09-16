@@ -20,9 +20,19 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let exe_path = std::env::current_exe().expect("no exe path");
-            let exe_dir = exe_path.parent().expect("exe has no parent dir");
-            let db_path = exe_dir.join("bank_analyzer.sqlite");
+            let app_data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&app_data_dir)?;
+            let db_path = app_data_dir.join("bank_analyzer.sqlite");
+            if !db_path.exists() {
+                let exe_path = std::env::current_exe()?;
+                let legacy_db_path = exe_path
+                    .parent()
+                    .ok_or("Programmverzeichnis konnte nicht bestimmt werden")?
+                    .join("bank_analyzer.sqlite");
+                if legacy_db_path.is_file() {
+                    std::fs::copy(legacy_db_path, &db_path)?;
+                }
+            }
             let conn = db::open(&db_path).expect("failed to open database");
             app.manage(AppState { db: Mutex::new(conn) });
             Ok(())
@@ -33,6 +43,7 @@ pub fn run() {
             commands::preview_csv_import,
             commands::get_transactions,
             commands::update_transaction_recipient,
+            commands::upsert_recipient_alias,
             commands::update_transaction_note,
             commands::get_dashboard_stats,
             commands::get_category_rules,

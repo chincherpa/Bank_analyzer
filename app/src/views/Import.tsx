@@ -7,6 +7,7 @@ import {
   listImportBatches,
   getCategoryRules,
   upsertCategoryRule,
+  upsertRecipientAlias,
   ImportSummary,
   PreviewRow,
 } from "../lib/api";
@@ -52,6 +53,7 @@ function PreviewRowEditor({
         isFixed,
         flowType: row.flowType,
       });
+      await upsertRecipientAlias(row.recipientRaw, cleanedRecipient);
       queryClient.invalidateQueries({ queryKey: ["category-rules"] });
       onSaved({ recipientClean: cleanedRecipient, category0, category1: category1 || null, category2: category2 || null });
     } finally {

@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::path::Path;
-use rusqlite::{Connection, Result, params};
+use rusqlite::{Connection, OptionalExtension, Result, params};
 use crate::models::CategoryRule;
+use crate::import::dedup::compute_hash;
 
 pub struct NewTransaction {
     pub account_number: String,
@@ -33,7 +34,11 @@ pub struct NewTransaction {
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
+    let existing_database = path.exists();
     let conn = Connection::open(path)?;
+    if existing_database && needs_migration(&conn)? {
+        backup_database(path)?;
+    }
     conn.execute_batch(include_str!("schema.sql"))?;
     migrate(&conn)?;
     Ok(conn)
@@ -48,7 +53,71 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !has_note {
         conn.execute("ALTER TABLE transactions ADD COLUMN note TEXT", [])?;
     }
+    migrate_dedup_hashes(conn)?;
     backfill_category_rules_from_transactions(conn)?;
+    Ok(())
+}
+
+fn needs_migration(conn: &Connection) -> Result<bool> {
+    let has_note: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('transactions') WHERE name = 'note'")?
+        .exists([])?;
+    let has_metadata: bool = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_metadata'")?
+        .exists([])?;
+    let dedup_hash_version = if has_metadata {
+        conn.query_row("SELECT value FROM app_metadata WHERE key = 'dedup_hash_version'", [], |row| row.get::<_, String>(0))
+            .optional()?
+    } else {
+        None
+    };
+    Ok(!has_note || dedup_hash_version.as_deref() != Some("2"))
+}
+
+fn backup_database(path: &Path) -> Result<()> {
+    let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S");
+    let backup_path = path.with_file_name(format!(
+        "{}.backup-{}",
+        path.file_name().and_then(|name| name.to_str()).unwrap_or("bank_analyzer.sqlite"),
+        timestamp
+    ));
+    std::fs::copy(path, backup_path).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    Ok(())
+}
+
+fn migrate_dedup_hashes(conn: &Connection) -> Result<()> {
+    let version: Option<String> = conn
+        .query_row("SELECT value FROM app_metadata WHERE key = 'dedup_hash_version'", [], |row| row.get(0))
+        .optional()?;
+    if version.as_deref() == Some("2") {
+        return Ok(());
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT id, account_number, booking_datetime, amount_cents, recipient_raw, purpose FROM transactions",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+        ))
+    })?;
+    let transactions = rows.collect::<Result<Vec<_>>>()?;
+    drop(stmt);
+
+    for (id, account_number, booking_datetime, amount_cents, recipient_raw, purpose) in transactions {
+        let dedup_hash = compute_hash(&account_number, &booking_datetime, amount_cents, &recipient_raw, &purpose);
+        conn.execute("UPDATE transactions SET dedup_hash = ?1 WHERE id = ?2", params![dedup_hash, id])?;
+    }
+    conn.execute(
+        "INSERT INTO app_metadata (key, value) VALUES ('dedup_hash_version', '2')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )?;
     Ok(())
 }
 

@@ -301,7 +301,7 @@ fn get_transactions_impl(conn: &rusqlite::Connection, filter: &TransactionFilter
         sql.push_str(" AND t.amount_cents <= ?");
         params.push(Box::new(v));
     }
-    sql.push_str(" ORDER BY t.booking_day DESC, t.id DESC LIMIT 100000");
+    sql.push_str(" ORDER BY t.booking_day DESC, t.id DESC");
 
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|b| b.as_ref()).collect();
@@ -333,23 +333,30 @@ pub fn update_transaction_recipient(state: State<AppState>, input: UpdateRecipie
 
 fn update_transaction_recipient_impl(conn: &rusqlite::Connection, input: &UpdateRecipientInput) -> Result<(), String> {
     let recipient_clean = input.recipient_clean.trim();
-    let recipient_raw: String = conn
-        .query_row("SELECT recipient_raw FROM transactions WHERE id = ?1", [input.transaction_id], |row| row.get(0))
-        .map_err(|e| e.to_string())?;
-    let raw_key = recipient_raw.trim().to_lowercase();
-
-    // Every transaction with this raw recipient string is the same real-world
-    // payee, so correcting one corrects all of them — matching how the alias
-    // table (keyed by raw_pattern) already governs future imports.
     conn.execute(
-        "UPDATE transactions SET recipient_clean = ?1, category_source = 'manual'
-         WHERE LOWER(TRIM(recipient_raw)) = ?2",
-        rusqlite::params![recipient_clean, raw_key],
+        "UPDATE transactions SET recipient_clean = ?1, category_source = 'manual' WHERE id = ?2",
+        rusqlite::params![recipient_clean, input.transaction_id],
     ).map_err(|e| e.to_string())?;
 
-    db::upsert_alias(conn, &raw_key, recipient_clean).map_err(|e| e.to_string())?;
-
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertRecipientAliasInput {
+    pub recipient_raw: String,
+    pub recipient_clean: String,
+}
+
+#[tauri::command]
+pub fn upsert_recipient_alias(state: State<AppState>, input: UpsertRecipientAliasInput) -> Result<(), String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let raw_key = input.recipient_raw.trim().to_lowercase();
+    let recipient_clean = input.recipient_clean.trim();
+    if raw_key.is_empty() || recipient_clean.is_empty() {
+        return Err("Empfaenger darf nicht leer sein".to_string());
+    }
+    db::upsert_alias(&conn, &raw_key, recipient_clean).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -644,12 +651,8 @@ mod tests {
         }
     }
 
-    // Two bookings share the same raw recipient string but neither has a clean
-    // recipient yet (the scenario for an existing, previously-imported pair).
-    // Assigning a recipient/category to one of them via the UI is expected to
-    // apply to the sibling booking too, not just the row that was edited.
     #[test]
-    fn update_transaction_recipient_updates_all_rows_sharing_the_raw_recipient() {
+    fn update_transaction_recipient_updates_only_the_selected_row() {
         let conn = db::open(Path::new(":memory:")).unwrap();
         let id1 = db::insert_transaction(&conn, &sample_tx("hash-a")).unwrap().unwrap();
         let id2 = db::insert_transaction(&conn, &sample_tx("hash-b")).unwrap().unwrap();
@@ -663,10 +666,6 @@ mod tests {
         let tx1 = txs.iter().find(|t| t.id == id1).unwrap();
         let tx2 = txs.iter().find(|t| t.id == id2).unwrap();
         assert_eq!(tx1.recipient_clean.as_deref(), Some("Karlshoehe"));
-        assert_eq!(
-            tx2.recipient_clean.as_deref(),
-            Some("Karlshoehe"),
-            "sibling transaction with the same raw recipient should be updated too"
-        );
+        assert_eq!(tx2.recipient_clean, None);
     }
 }

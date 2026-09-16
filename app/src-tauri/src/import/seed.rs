@@ -164,12 +164,13 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
         let is_fixed = get(row, I_FIX).to_lowercase() == "ja";
         let flow_type = opt(get(row, I_ONOFF));
         let direction = if amount_cents >= 0 { "Einnahme" } else { "Ausgabe" }.to_string();
-        let dedup_hash = compute_hash(&booking_day, amount_cents, &empfaenger, &purpose);
+        let account_number = get(row, I_KONTONUMMER);
+        let dedup_hash = compute_hash(&account_number, &booking_datetime, amount_cents, &empfaenger, &purpose);
 
         let opt_field = |i: usize| opt(get(row, i));
 
         let new_tx = db::NewTransaction {
-            account_number: get(row, I_KONTONUMMER),
+            account_number,
             booking_datetime,
             booking_day,
             value_date,
@@ -219,7 +220,6 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
 // matching transaction. Safe to call every startup — a no-op once notes are set.
 pub fn backfill_notes(conn: &Connection) -> Result<i64, String> {
     const I_DATUM: usize = 1;
-    const I_BUCHUNGSTAG: usize = 2;
     const I_BETRAG: usize = 4;
     const I_EMPFAENGER: usize = 7;
     const I_VWZ_START: usize = 13;
@@ -247,15 +247,6 @@ pub fn backfill_notes(conn: &Connection) -> Result<i64, String> {
             Ok(v) => v,
             Err(_) => continue,
         };
-        let buchungstag_raw = get(row, I_BUCHUNGSTAG);
-        let booking_day = if !buchungstag_raw.is_empty() {
-            crate::util::parse_german_date(&buchungstag_raw)
-                .map(|d| d.format("%Y-%m-%d").to_string())
-                .unwrap_or_else(|_| booking_datetime[..10].to_string())
-        } else {
-            booking_datetime[..10].to_string()
-        };
-
         let empfaenger = get(row, I_EMPFAENGER);
         let mut purpose_parts: Vec<String> = (I_VWZ_START..=I_VWZ_END)
             .map(|i| get(row, i))
@@ -263,7 +254,7 @@ pub fn backfill_notes(conn: &Connection) -> Result<i64, String> {
             .collect();
         purpose_parts.push(bemerkung.clone());
         let purpose = purpose_parts.join(" ");
-        let dedup_hash = compute_hash(&booking_day, amount_cents, &empfaenger, &purpose);
+        let dedup_hash = compute_hash(&get(row, 0), &booking_datetime, amount_cents, &empfaenger, &purpose);
 
         let rows_changed = conn
             .execute(
