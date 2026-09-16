@@ -54,6 +54,7 @@ pub fn import_csv_file(state: State<AppState>, path: String) -> Result<ImportSum
 
     let aliases = db::load_aliases(&conn).map_err(|e| e.to_string())?;
     let rules = db::load_rules(&conn).map_err(|e| e.to_string())?;
+    let match_rules = db::load_match_rules(&conn).map_err(|e| e.to_string())?;
 
     let filename = std::path::Path::new(&path)
         .file_name()
@@ -68,7 +69,7 @@ pub fn import_csv_file(state: State<AppState>, path: String) -> Result<ImportSum
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
     for row in &outcome.rows {
-        let cat = import::matcher::categorize(&row.recipient_raw, &aliases, &rules, 0.85);
+        let cat = import::matcher::categorize(&row.match_fields(), &match_rules, &aliases, &rules, 0.85);
         let direction = if row.amount_cents >= 0 { "Einnahme" } else { "Ausgabe" }.to_string();
         let new_tx = db::NewTransaction {
             account_number: row.account_number.clone(),
@@ -102,7 +103,7 @@ pub fn import_csv_file(state: State<AppState>, path: String) -> Result<ImportSum
         match db::insert_transaction(&tx, &new_tx).map_err(|e| e.to_string())? {
             Some(_) => {
                 new_count += 1;
-                if cat.source.as_deref() != Some("rule") {
+                if !matches!(cat.source.as_deref(), Some("rule") | Some("match_rule")) {
                     needs_review_count += 1;
                 }
             }
@@ -167,6 +168,7 @@ pub fn preview_csv_import(state: State<AppState>, path: String) -> Result<Vec<Pr
 
     let aliases = db::load_aliases(&conn).map_err(|e| e.to_string())?;
     let rules = db::load_rules(&conn).map_err(|e| e.to_string())?;
+    let match_rules = db::load_match_rules(&conn).map_err(|e| e.to_string())?;
     let mut seen_hashes = db::load_dedup_hashes(&conn).map_err(|e| e.to_string())?;
 
     let mut preview = Vec::new();
@@ -174,7 +176,7 @@ pub fn preview_csv_import(state: State<AppState>, path: String) -> Result<Vec<Pr
         if !seen_hashes.insert(row.dedup_hash.clone()) {
             continue;
         }
-        let cat = import::matcher::categorize(&row.recipient_raw, &aliases, &rules, 0.85);
+        let cat = import::matcher::categorize(&row.match_fields(), &match_rules, &aliases, &rules, 0.85);
         preview.push(PreviewRow {
             booking_day: row.booking_day.clone(),
             amount_cents: row.amount_cents,
