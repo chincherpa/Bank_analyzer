@@ -24,7 +24,7 @@ export interface Transaction {
   flowType: string | null;
   direction: "Einnahme" | "Ausgabe";
   dedupHash: string;
-  categorySource: "seed" | "rule" | "fuzzy" | "manual" | null;
+  categorySource: "seed" | "rule" | "match_rule" | "fuzzy" | "manual" | null;
   sourceFile: string;
   importedAt: string;
   note: string | null;
@@ -127,7 +127,7 @@ export interface PreviewRow {
   category0: string | null;
   category1: string | null;
   category2: string | null;
-  categorySource: "seed" | "rule" | "fuzzy" | "manual" | null;
+  categorySource: "seed" | "rule" | "match_rule" | "fuzzy" | "manual" | null;
   isFixed: boolean;
   flowType: string | null;
 }

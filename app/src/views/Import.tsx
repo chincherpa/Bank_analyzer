@@ -203,6 +203,7 @@ export function Import() {
                   <div>{formatDate(row.bookingDay)} — {row.recipientRaw} — {(row.amountCents / 100).toFixed(2)} €
                     {row.categorySource === "fuzzy" && <em> (Vorschlag: {row.recipientClean})</em>}
                     {row.categorySource === "manual" && <em> (angepasst)</em>}
+                    {row.categorySource === "match_rule" && <em> (Regel: {row.recipientClean})</em>}
                   </div>
                   <PreviewRowEditor row={row} onSaved={(patch) => applyRowEdit(row.recipientRaw, patch)} />
                 </div>
