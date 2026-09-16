@@ -166,3 +166,6 @@ tr.row-income:hover { background: rgba(57, 255, 20, 0.28); }
 .match-preview { margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid #2a2d34; }
 .match-preview table td, .match-preview table th { font-size: 0.8rem; padding: 0.3rem 0.4rem; }
 .truncate { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.inline-select { padding: 0.1rem 0.3rem; font-size: 0.8rem; margin-left: 0.25rem; }
+.price-history { background: #16181d; font-size: 0.85rem; padding-left: 2rem; }

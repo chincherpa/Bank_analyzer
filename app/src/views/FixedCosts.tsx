@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from "recharts";
+import { BarChart, Bar, LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from "recharts";
 import { getDashboardStats, getTransactions } from "../lib/api";
 import { formatCents, formatDate } from "../lib/format";
 import { useTimeframeStore } from "../lib/timeframe";
@@ -11,7 +11,10 @@ import {
   categoryMonthlyTotals,
   monthlyTotals,
   totalMonthlyCents,
+  loadTimeline,
+  priceChangeImpact,
   FixedCostGroup,
+  ImpactChange,
 } from "../lib/fixedCosts";
 
 const COLORS = ["#5b8def", "#f6ad55", "#68d391", "#fc8181", "#b794f4", "#4fd1c5", "#f687b3", "#f6e05e"];
@@ -38,6 +41,20 @@ function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function signed(cents: number): string {
+  return `${cents > 0 ? "+" : ""}${formatCents(cents)}`;
+}
+
+function DeltaBadge({ change }: { change: { deltaCents: number; deltaPercent: number } }) {
+  const up = change.deltaCents > 0;
+  return (
+    <strong style={{ color: up ? "#fc8181" : "#68d391" }}>
+      {signed(change.deltaCents)} ({up ? "+" : ""}
+      {change.deltaPercent} %)
+    </strong>
+  );
+}
+
 function percent(part: number, whole: number): string {
   if (whole <= 0) return "–";
   return `${((part / whole) * 100).toFixed(1)} %`;
@@ -47,6 +64,8 @@ export function FixedCosts() {
   const { fromDate, toDate } = useTimeframeStore();
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "monthlyCents", desc: true });
   const [showInactive, setShowInactive] = useState(true);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [impactYear, setImpactYear] = useState(() => new Date().getFullYear());
 
   // Rhythm, price changes and the inactive flag need the full history — a short
   // timeframe would leave every yearly payment unclassified.
@@ -106,6 +125,23 @@ export function FixedCosts() {
   );
   const inactiveGroups = useMemo(() => groups.filter((g) => g.inactive), [groups]);
 
+  const timeline = useMemo(() => loadTimeline(allFixed ?? [], todayIso()), [allFixed]);
+  const impact = useMemo(() => priceChangeImpact(groups, impactYear), [groups, impactYear]);
+  const impactYears = useMemo(() => {
+    const years = new Set<number>();
+    for (const g of groups) for (const c of g.priceHistory) years.add(Number(c.changedOn.slice(0, 4)));
+    years.add(new Date().getFullYear());
+    return Array.from(years).sort((a, b) => b - a);
+  }, [groups]);
+  /** All changes of every group, newest first, for the timeline section. */
+  const allChanges = useMemo<ImpactChange[]>(
+    () =>
+      impactYears
+        .flatMap((y) => priceChangeImpact(groups, y).changes)
+        .sort((a, b) => b.changedOn.localeCompare(a.changedOn)),
+    [groups, impactYears]
+  );
+
   if (isLoading) return <div>Lade...</div>;
   if (error) return <div>Fehler: {String(error)}</div>;
 
@@ -128,6 +164,20 @@ export function FixedCosts() {
           <div className="value">{formatCents(monthlyLoad * 12)}</div>
         </div>
         <div className="stat-tile">
+          <div className="label">
+            Preisänderungen{" "}
+            <select value={impactYear} onChange={(e) => setImpactYear(Number(e.target.value))} className="inline-select">
+              {impactYears.map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </div>
+          <div className="value" style={{ color: impact.increaseCentsPerYear > impact.decreaseCentsPerYear ? "#fc8181" : "#68d391" }}>
+            {signed(impact.increaseCentsPerYear - impact.decreaseCentsPerYear)}/Jahr
+          </div>
+          <div className="hint">
+            {impact.changes.length} Änderungen · +{formatCents(impact.increaseCentsPerYear)} / −{formatCents(impact.decreaseCentsPerYear)}
+          </div>
+        </div>
+        <div className="stat-tile">
           <div className="label">Anteil an Ausgaben</div>
           <div className="value">{percent(periodFixedCents, stats?.totalExpenseCents ?? 0)}</div>
           <div className="hint">{formatCents(periodFixedCents)} im Zeitraum</div>
@@ -147,6 +197,17 @@ export function FixedCosts() {
           <Tooltip formatter={(v) => formatCents(Number(v))} labelFormatter={(l) => `Monat ${l}`} />
           <Bar dataKey="totalCents" fill="#5b8def" name="Fixkosten" />
         </BarChart>
+      </ResponsiveContainer>
+
+      <h3>Fixkosten-Monatslast im Zeitverlauf</h3>
+      <p className="hint">Normalisierte Monatslast aller laufenden Fixkosten zum jeweiligen Preis — zeigt, wie die Grundlast über die Jahre gewachsen ist.</p>
+      <ResponsiveContainer width="100%" height={240}>
+        <LineChart data={timeline}>
+          <XAxis dataKey="yearMonth" stroke="#a8adb8" minTickGap={40} />
+          <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} />
+          <Tooltip formatter={(v) => [formatCents(Number(v)), "Monatslast"]} labelFormatter={(l) => `Monat ${l}`} />
+          <Line type="stepAfter" dataKey="totalCents" stroke="#f6ad55" dot={false} strokeWidth={2} />
+        </LineChart>
       </ResponsiveContainer>
 
       <h3>Monatslast nach Kategorie</h3>
@@ -171,17 +232,11 @@ export function FixedCosts() {
           {priceChanges.length === 0 && <p className="hint">Keine nennenswerten Änderungen gefunden.</p>}
           {priceChanges.map((g) => {
             const c = g.priceChange!;
-            const up = c.deltaCents > 0;
             return (
               <div key={g.recipient} className="fixed-warning-row">
                 <Link to={`/transactions?recipient=${encodeURIComponent(g.recipient)}`}>{g.recipient}</Link>
                 <span>
-                  {formatCents(c.fromCents)} → {formatCents(c.toCents)}{" "}
-                  <strong style={{ color: up ? "#fc8181" : "#68d391" }}>
-                    {up ? "+" : ""}
-                    {formatCents(c.deltaCents)} ({up ? "+" : ""}
-                    {c.deltaPercent} %)
-                  </strong>{" "}
+                  {formatCents(c.fromCents)} → {formatCents(c.toCents)} <DeltaBadge change={c} />{" "}
                   <span className="hint">seit {formatDate(c.changedOn)}</span>
                 </span>
               </div>
@@ -202,6 +257,28 @@ export function FixedCosts() {
           ))}
         </section>
       </div>
+
+      <h3>Preis-Timeline</h3>
+      {allChanges.length === 0 && <p className="hint">Noch keine Preisänderungen erkannt.</p>}
+      {allChanges.length > 0 && (
+        <table>
+          <thead>
+            <tr><th>Datum</th><th>Empfänger</th><th style={{ textAlign: "right" }}>Alt</th><th style={{ textAlign: "right" }}>Neu</th><th style={{ textAlign: "right" }}>Δ pro Buchung</th><th style={{ textAlign: "right" }}>Δ pro Jahr</th></tr>
+          </thead>
+          <tbody>
+            {allChanges.map((c) => (
+              <tr key={`${c.recipient}-${c.changedOn}`}>
+                <td>{formatDate(c.changedOn)}</td>
+                <td><Link to={`/transactions?recipient=${encodeURIComponent(c.recipient)}`} style={{ color: "inherit" }}>{c.recipient}</Link></td>
+                <td style={{ textAlign: "right" }}>{formatCents(c.fromCents)}</td>
+                <td style={{ textAlign: "right" }}>{formatCents(c.toCents)}</td>
+                <td style={{ textAlign: "right" }}><DeltaBadge change={c} /></td>
+                <td style={{ textAlign: "right" }}>{signed(c.yearlyDeltaCents)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
 
       <h3>Alle Fixkosten</h3>
       <label className="hint" style={{ display: "block", marginBottom: "0.5rem" }}>
@@ -225,12 +302,22 @@ export function FixedCosts() {
         </thead>
         <tbody>
           {visibleRows.map((r) => (
-            <tr key={r.recipient} style={{ opacity: r.inactive ? 0.5 : 1 }}>
+            <Fragment key={r.recipient}>
+            <tr style={{ opacity: r.inactive ? 0.5 : 1 }}>
               <td>
+                <button
+                  className="link-button"
+                  onClick={() => setExpanded(expanded === r.recipient ? null : r.recipient)}
+                  title="Preishistorie"
+                  disabled={r.priceHistory.length === 0}
+                >
+                  {expanded === r.recipient ? "▾" : "▸"}
+                </button>{" "}
                 <Link to={`/transactions?recipient=${encodeURIComponent(r.recipient)}`} style={{ color: "inherit" }}>
                   {r.recipient}
                 </Link>
                 {r.inactive && <span className="hint"> (inaktiv)</span>}
+                {r.priceHistory.length > 0 && <span className="hint"> · {r.priceHistory.length}× geändert</span>}
               </td>
               <td>{r.category ?? "–"}</td>
               <td>{r.interval}</td>
@@ -240,6 +327,20 @@ export function FixedCosts() {
               <td style={{ textAlign: "right" }}>{r.monthlyCents ? formatCents(r.monthlyCents) : "–"}</td>
               <td style={{ textAlign: "right" }}>{formatCents(r.periodCents)}</td>
             </tr>
+            {expanded === r.recipient && (
+              <tr>
+                <td colSpan={COLUMNS.length} className="price-history">
+                  <span className="hint">Preishistorie: </span>
+                  {formatCents(r.priceHistory[0].fromCents)}
+                  {r.priceHistory.map((c) => (
+                    <span key={c.changedOn}>
+                      {" "}→ <span className="hint">{formatDate(c.changedOn)}</span> {formatCents(c.toCents)} <DeltaBadge change={c} />
+                    </span>
+                  ))}
+                </td>
+              </tr>
+            )}
+            </Fragment>
           ))}
         </tbody>
       </table>
