@@ -8,6 +8,8 @@ import { TimeframePicker } from "../components/TimeframePicker";
 import { CategoryEditor } from "../components/CategoryEditor";
 import { AmountRangeSlider } from "../components/AmountRangeSlider";
 import { TransactionDetailModal } from "../components/TransactionDetailModal";
+import { MatchRuleEditor } from "../components/MatchRuleEditor";
+import { MatchRule } from "../lib/api";
 import { CategoryAnalysis } from "./CategoryAnalysis";
 
 type SortKey = "date" | "recipient" | "purpose" | "category" | "amount" | "fixed" | "note";
@@ -95,6 +97,7 @@ function TransactionsTable() {
   const [category2, setCategory2] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [detailTx, setDetailTx] = useState<Transaction | null>(null);
+  const [bulkRule, setBulkRule] = useState<MatchRule | null>(null);
   const queryClient = useQueryClient();
 
   const { data, isLoading } = useQuery({
@@ -135,6 +138,25 @@ function TransactionsTable() {
         (!purposeNeedle || t.purpose.toLowerCase().includes(purposeNeedle))
     );
   }, [data, amountRange, amountBounds, purposeSearch]);
+
+  /** Pre-fills a rule from the text/amount filters so the bulk dialog mirrors what is on screen. */
+  function bulkRuleFromFilter(): MatchRule {
+    const [selMin, selMax] = amountRange ?? amountBounds;
+    const amountFiltered = selMin !== amountBounds[0] || selMax !== amountBounds[1];
+    return {
+      id: 0,
+      name: "",
+      priority: 100,
+      active: true,
+      recipientClean: "",
+      recipientContains: search.trim() || null,
+      purposeContains: purposeSearch.trim() || null,
+      ibanEquals: null,
+      bookingTypeEquals: null,
+      amountMinCents: amountFiltered ? selMin : null,
+      amountMaxCents: amountFiltered ? selMax : null,
+    };
+  }
 
   const [sortKey, setSortKey] = useState<SortKey>("date");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
@@ -312,6 +334,9 @@ function TransactionsTable() {
           </select>
           <input placeholder="Bemerkung suchen..." value={noteSearch} onChange={(e) => setNoteSearch(e.target.value)} />
           <button onClick={exportCsv}>CSV exportieren</button>
+          <button onClick={() => setBulkRule(bulkRuleFromFilter())} disabled={filteredRows.length === 0}>
+            Gefilterte umbenennen… ({filteredRows.length})
+          </button>
           <button
             onClick={() => {
               setSearch("");
@@ -419,6 +444,14 @@ function TransactionsTable() {
         </>
       )}
       {detailTx && <TransactionDetailModal tx={detailTx} onClose={() => setDetailTx(null)} />}
+      {bulkRule && (
+        <MatchRuleEditor
+          initial={bulkRule}
+          mode="bulk"
+          bulkTransactionIds={filteredRows.map((t) => t.id)}
+          onClose={() => setBulkRule(null)}
+        />
+      )}
     </div>
   );
 }
