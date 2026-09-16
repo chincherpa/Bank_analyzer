@@ -98,12 +98,12 @@ function byDay(a: FixedTx, b: FixedTx): number {
 }
 
 /**
- * Finds the most recent significant amount change between two consecutive
- * bookings, so a raised rent or a silently more expensive subscription shows up.
+ * Every significant amount change between two consecutive bookings, oldest
+ * first — the price history of a rent or subscription.
  */
-export function detectPriceChange(txs: FixedTx[]): PriceChange | null {
+export function priceHistory(txs: FixedTx[]): PriceChange[] {
   const sorted = [...txs].sort(byDay);
-  let latest: PriceChange | null = null;
+  const changes: PriceChange[] = [];
 
   for (let i = 1; i < sorted.length; i++) {
     const from = costCents(sorted[i - 1]);
@@ -114,16 +114,25 @@ export function detectPriceChange(txs: FixedTx[]): PriceChange | null {
     const deltaPercent = from === 0 ? 100 : (deltaCents / Math.abs(from)) * 100;
     if (Math.abs(deltaPercent) < MIN_CHANGE_PERCENT) continue;
 
-    latest = {
+    changes.push({
       fromCents: from,
       toCents: to,
       deltaCents,
       deltaPercent: Math.round(deltaPercent * 10) / 10,
       changedOn: sorted[i].bookingDay,
-    };
+    });
   }
 
-  return latest;
+  return changes;
+}
+
+/**
+ * The most recent significant amount change, so a raised rent or a silently
+ * more expensive subscription shows up.
+ */
+export function detectPriceChange(txs: FixedTx[]): PriceChange | null {
+  const history = priceHistory(txs);
+  return history.length > 0 ? history[history.length - 1] : null;
 }
 
 /** Extra days a booking may be late before the payment counts as stopped. */
@@ -155,7 +164,9 @@ export interface FixedCostGroup {
   firstBookingDay: string;
   lastBookingDay: string;
   inactive: boolean;
+  /** Latest entry of `priceHistory`, kept for callers that only need one. */
   priceChange: PriceChange | null;
+  priceHistory: PriceChange[];
 }
 
 export interface MonthTotal {
@@ -198,6 +209,7 @@ export function buildFixedCostGroups(txs: FixedTx[], today: string): FixedCostGr
     const last = sorted[sorted.length - 1];
     const interval = detectInterval(sorted);
     const totalCents = sorted.reduce((sum, t) => sum + costCents(t), 0);
+    const history = priceHistory(sorted);
 
     groups.push({
       recipient,
@@ -212,7 +224,8 @@ export function buildFixedCostGroups(txs: FixedTx[], today: string): FixedCostGr
       firstBookingDay: sorted[0].bookingDay,
       lastBookingDay: last.bookingDay,
       inactive: isInactive(last.bookingDay, interval.days, today),
-      priceChange: detectPriceChange(sorted),
+      priceChange: history.length > 0 ? history[history.length - 1] : null,
+      priceHistory: history,
     });
   }
 
@@ -247,4 +260,90 @@ export function categoryMonthlyTotals(groups: FixedCostGroup[]): CategoryMonthTo
   return Array.from(buckets, ([category, monthlyCents]) => ({ category, monthlyCents })).sort(
     (a, b) => b.monthlyCents - a.monthlyCents
   );
+}
+
+function monthOf(iso: string): string {
+  return iso.slice(0, 7);
+}
+
+/** "2025-03" → "2025-04". */
+function nextMonth(yearMonth: string): string {
+  const [y, m] = yearMonth.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m, 1));
+  return d.toISOString().slice(0, 7);
+}
+
+/**
+ * Monthly load of all fixed costs over time: for every month from the first
+ * booking to `today`, the sum of each still-running payment's current price
+ * normalised to a month. A payment contributes from its first booking until
+ * it goes inactive (then it stops after its last booking month).
+ */
+export function loadTimeline(txs: FixedTx[], today: string): MonthTotal[] {
+  const expenses = expensesOnly(txs);
+  if (expenses.length === 0) return [];
+
+  const byRecipient = new Map<string, FixedTx[]>();
+  for (const t of expenses) {
+    const key = recipientOf(t);
+    const list = byRecipient.get(key);
+    if (list) list.push(t);
+    else byRecipient.set(key, [t]);
+  }
+
+  const firstMonth = monthOf(expenses.reduce((min, t) => (t.bookingDay < min ? t.bookingDay : min), expenses[0].bookingDay));
+  const lastMonth = monthOf(today);
+  const totals = new Map<string, number>();
+  for (let m = firstMonth; m <= lastMonth; m = nextMonth(m)) totals.set(m, 0);
+
+  for (const list of byRecipient.values()) {
+    const sorted = [...list].sort(byDay);
+    const interval = detectInterval(sorted);
+    const last = sorted[sorted.length - 1];
+    const endMonth = isInactive(last.bookingDay, interval.days, today) ? monthOf(last.bookingDay) : lastMonth;
+
+    let idx = 0;
+    for (let m = monthOf(sorted[0].bookingDay); m <= endMonth; m = nextMonth(m)) {
+      // Advance to the latest booking on or before this month — that is the price in force.
+      while (idx + 1 < sorted.length && monthOf(sorted[idx + 1].bookingDay) <= m) idx++;
+      const load = monthlyEquivalentCents(costCents(sorted[idx]), interval.days);
+      totals.set(m, (totals.get(m) ?? 0) + load);
+    }
+  }
+
+  return Array.from(totals, ([yearMonth, totalCents]) => ({ yearMonth, totalCents })).sort((a, b) =>
+    a.yearMonth.localeCompare(b.yearMonth)
+  );
+}
+
+export interface ImpactChange extends PriceChange {
+  recipient: string;
+  /** Per-booking delta scaled to twelve months, so a yearly and a monthly change compare. */
+  yearlyDeltaCents: number;
+}
+
+export interface PriceChangeImpact {
+  increaseCentsPerYear: number;
+  decreaseCentsPerYear: number;
+  /** Changes in the year, largest absolute yearly impact first. */
+  changes: ImpactChange[];
+}
+
+/** What the price changes of one calendar year add to (or take off) the yearly bill. */
+export function priceChangeImpact(groups: FixedCostGroup[], year: number): PriceChangeImpact {
+  const prefix = `${year}-`;
+  const changes: ImpactChange[] = [];
+  for (const g of groups) {
+    const bookingsPerYear = g.intervalDays === null ? 1 : 12 / Math.max(1, Math.round(g.intervalDays / DAYS_PER_MONTH));
+    for (const c of g.priceHistory) {
+      if (!c.changedOn.startsWith(prefix)) continue;
+      changes.push({ ...c, recipient: g.recipient, yearlyDeltaCents: Math.round(c.deltaCents * bookingsPerYear) });
+    }
+  }
+  changes.sort((a, b) => Math.abs(b.yearlyDeltaCents) - Math.abs(a.yearlyDeltaCents));
+  return {
+    increaseCentsPerYear: changes.reduce((s, c) => (c.yearlyDeltaCents > 0 ? s + c.yearlyDeltaCents : s), 0),
+    decreaseCentsPerYear: changes.reduce((s, c) => (c.yearlyDeltaCents < 0 ? s - c.yearlyDeltaCents : s), 0),
+    changes,
+  };
 }

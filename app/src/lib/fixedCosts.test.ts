@@ -8,6 +8,9 @@ import {
   monthlyEquivalentCents,
   monthlyTotals,
   totalMonthlyCents,
+  priceHistory,
+  loadTimeline,
+  priceChangeImpact,
   FixedTx,
 } from "./fixedCosts";
 
@@ -270,5 +273,89 @@ describe("categoryMonthlyTotals", () => {
       "2025-02-10"
     );
     expect(categoryMonthlyTotals(groups)[0].category).toBe("Ohne Kategorie");
+  });
+});
+
+describe("priceHistory", () => {
+  test("lists every significant change in booking order", () => {
+    const txs = [
+      tx("2025-01-01", -1000),
+      tx("2025-02-01", -1000),
+      tx("2025-03-01", -1200),
+      tx("2025-04-01", -1200),
+      tx("2025-05-01", -1100),
+    ];
+    const history = priceHistory(txs);
+    expect(history.map((c) => [c.changedOn, c.fromCents, c.toCents])).toEqual([
+      ["2025-03-01", 1000, 1200],
+      ["2025-05-01", 1200, 1100],
+    ]);
+  });
+
+  test("ignores rounding noise and single bookings", () => {
+    expect(priceHistory([tx("2025-01-01", -1000), tx("2025-02-01", -1020)])).toEqual([]);
+    expect(priceHistory([tx("2025-01-01", -1000)])).toEqual([]);
+  });
+
+  test("groups carry the full history and priceChange stays the latest entry", () => {
+    const txs = [tx("2025-01-01", -1000), tx("2025-02-01", -1200), tx("2025-03-01", -1500)];
+    const [group] = buildFixedCostGroups(txs, "2025-03-15");
+    expect(group.priceHistory).toHaveLength(2);
+    expect(group.priceChange).toEqual(group.priceHistory[1]);
+  });
+});
+
+describe("loadTimeline", () => {
+  test("sums the monthly-normalised current price of every running payment per month", () => {
+    const rent = [tx("2025-01-01", -1000), tx("2025-02-01", -1000), tx("2025-03-01", -1200)];
+    // Yearly insurance: 1200/yr = 100/month, booked Feb 2024 and Feb 2025.
+    const insurance = daysSeries("2024-02-15", 365, 2).map((d) => tx(d, -1200, "Versicherung", "Versicherung"));
+    const timeline = loadTimeline([...rent, ...insurance], "2025-04-10");
+    const at = (ym: string) => timeline.find((m) => m.yearMonth === ym)?.totalCents;
+    expect(timeline).toHaveLength(15);
+    expect(timeline[0].yearMonth).toBe("2024-02");
+    expect(at("2024-02")).toBe(100);
+    expect(at("2024-12")).toBe(100);
+    expect(at("2025-01")).toBe(1000 + 100);
+    expect(at("2025-02")).toBe(1000 + 100);
+    expect(at("2025-03")).toBe(1200 + 100);
+    expect(at("2025-04")).toBe(1200 + 100);
+  });
+
+  test("a stopped payment drops out after its last booking", () => {
+    const monthly = daysSeries("2025-01-01", 30, 3).map((d) => tx(d, -500, "Netflix", "Medien"));
+    // Two intervals plus grace passed by December → inactive.
+    const timeline = loadTimeline(monthly, "2025-12-01");
+    expect(timeline[0]).toEqual({ yearMonth: "2025-01", totalCents: 500 });
+    expect(timeline[2]).toEqual({ yearMonth: "2025-03", totalCents: 500 });
+    expect(timeline[3]).toEqual({ yearMonth: "2025-04", totalCents: 0 });
+    expect(timeline[timeline.length - 1]).toEqual({ yearMonth: "2025-12", totalCents: 0 });
+  });
+
+  test("is empty without expenses", () => {
+    expect(loadTimeline([], "2025-01-01")).toEqual([]);
+  });
+});
+
+describe("priceChangeImpact", () => {
+  test("annualises deltas by interval and splits increases from decreases", () => {
+    const rent = daysSeries("2025-01-01", 30, 4).map((d, i) => tx(d, i >= 2 ? -1100 : -1000));
+    const insurance = [tx("2024-03-01", -1200, "Versicherung", "Versicherung"), tx("2025-03-01", -1000, "Versicherung", "Versicherung")];
+    const groups = buildFixedCostGroups([...rent, ...insurance], "2025-06-01");
+
+    const impact = priceChangeImpact(groups, 2025);
+    expect(impact.increaseCentsPerYear).toBe(100 * 12);
+    expect(impact.decreaseCentsPerYear).toBe(200);
+    expect(impact.changes.map((c) => [c.recipient, c.yearlyDeltaCents])).toEqual([
+      ["Vermieter", 1200],
+      ["Versicherung", -200],
+    ]);
+  });
+
+  test("only counts changes that happened in the given year", () => {
+    const rent = [tx("2024-11-01", -1000), tx("2024-12-01", -1100), tx("2025-01-01", -1100)];
+    const groups = buildFixedCostGroups(rent, "2025-02-01");
+    expect(priceChangeImpact(groups, 2025).changes).toEqual([]);
+    expect(priceChangeImpact(groups, 2024).increaseCentsPerYear).toBe(1200);
   });
 });
