@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Result, params};
-use crate::models::CategoryRule;
+use crate::models::{CategoryRule, MatchRule};
 use crate::import::dedup::compute_hash;
 
 pub struct NewTransaction {
@@ -71,7 +71,10 @@ fn needs_migration(conn: &Connection) -> Result<bool> {
     } else {
         None
     };
-    Ok(!has_note || dedup_hash_version.as_deref() != Some("2"))
+    let has_match_rules: bool = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'match_rules'")?
+        .exists([])?;
+    Ok(!has_note || dedup_hash_version.as_deref() != Some("2") || !has_match_rules)
 }
 
 fn backup_database(path: &Path) -> Result<()> {
@@ -270,6 +273,105 @@ pub fn upsert_rule(conn: &Connection, rule: &CategoryRule) -> Result<()> {
     Ok(())
 }
 
+const MATCH_RULE_COLUMNS: &str = "id, name, priority, active, recipient_clean, recipient_contains, purpose_contains, iban_equals, booking_type_equals, amount_min_cents, amount_max_cents";
+
+fn map_match_rule(row: &rusqlite::Row) -> Result<MatchRule> {
+    Ok(MatchRule {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        priority: row.get(2)?,
+        active: row.get::<_, i64>(3)? != 0,
+        recipient_clean: row.get(4)?,
+        recipient_contains: row.get(5)?,
+        purpose_contains: row.get(6)?,
+        iban_equals: row.get(7)?,
+        booking_type_equals: row.get(8)?,
+        amount_min_cents: row.get(9)?,
+        amount_max_cents: row.get(10)?,
+    })
+}
+
+/// Active rules in evaluation order — the first hit wins during matching.
+pub fn load_match_rules(conn: &Connection) -> Result<Vec<MatchRule>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {MATCH_RULE_COLUMNS} FROM match_rules WHERE active = 1 ORDER BY priority, id"
+    ))?;
+    let rows = stmt.query_map([], map_match_rule)?;
+    rows.collect()
+}
+
+/// Every rule, inactive ones included, for the management UI.
+pub fn load_all_match_rules(conn: &Connection) -> Result<Vec<MatchRule>> {
+    let mut stmt = conn.prepare(&format!("SELECT {MATCH_RULE_COLUMNS} FROM match_rules ORDER BY priority, id"))?;
+    let rows = stmt.query_map([], map_match_rule)?;
+    rows.collect()
+}
+
+fn invalid(msg: &str) -> rusqlite::Error {
+    rusqlite::Error::InvalidParameterName(msg.to_string())
+}
+
+/// Inserts (id <= 0) or updates a rule and returns its id. Rejects rules that
+/// could never match anything or would match everything.
+pub fn upsert_match_rule(conn: &Connection, rule: &MatchRule) -> Result<i64> {
+    let recipient_clean = rule.recipient_clean.trim();
+    if recipient_clean.is_empty() {
+        return Err(invalid("Ziel-Empfaenger darf nicht leer sein"));
+    }
+    let recipient_contains = trim_opt(&rule.recipient_contains);
+    let purpose_contains = trim_opt(&rule.purpose_contains);
+    let iban_equals = trim_opt(&rule.iban_equals);
+    let booking_type_equals = trim_opt(&rule.booking_type_equals);
+    let has_condition = recipient_contains.is_some()
+        || purpose_contains.is_some()
+        || iban_equals.is_some()
+        || booking_type_equals.is_some()
+        || rule.amount_min_cents.is_some()
+        || rule.amount_max_cents.is_some();
+    if !has_condition {
+        return Err(invalid("Mindestens eine Bedingung ist noetig"));
+    }
+    if let (Some(min), Some(max)) = (rule.amount_min_cents, rule.amount_max_cents) {
+        if min > max {
+            return Err(invalid("Betrag von muss kleiner als Betrag bis sein"));
+        }
+    }
+
+    let name = rule.name.trim();
+    let name = if name.is_empty() { recipient_clean } else { name };
+    if rule.id > 0 {
+        conn.execute(
+            "UPDATE match_rules SET name = ?1, priority = ?2, active = ?3, recipient_clean = ?4,
+                recipient_contains = ?5, purpose_contains = ?6, iban_equals = ?7, booking_type_equals = ?8,
+                amount_min_cents = ?9, amount_max_cents = ?10
+             WHERE id = ?11",
+            params![
+                name, rule.priority, rule.active as i64, recipient_clean,
+                recipient_contains, purpose_contains, iban_equals, booking_type_equals,
+                rule.amount_min_cents, rule.amount_max_cents, rule.id
+            ],
+        )?;
+        Ok(rule.id)
+    } else {
+        conn.execute(
+            "INSERT INTO match_rules (name, priority, active, recipient_clean, recipient_contains, purpose_contains,
+                iban_equals, booking_type_equals, amount_min_cents, amount_max_cents, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                name, rule.priority, rule.active as i64, recipient_clean,
+                recipient_contains, purpose_contains, iban_equals, booking_type_equals,
+                rule.amount_min_cents, rule.amount_max_cents, chrono::Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+}
+
+pub fn delete_match_rule(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute("DELETE FROM match_rules WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,5 +492,103 @@ mod tests {
 
         let rules = load_rules(&conn).unwrap();
         assert_eq!(rules.get("Aldi").unwrap().category_0, "Lebenshaltung");
+    }
+
+    fn sample_match_rule(name: &str, priority: i64) -> MatchRule {
+        MatchRule {
+            id: 0,
+            name: name.into(),
+            priority,
+            active: true,
+            recipient_clean: "Rewe".into(),
+            recipient_contains: Some("Kartenzahlung".into()),
+            purpose_contains: Some("REWE".into()),
+            iban_equals: None,
+            booking_type_equals: None,
+            amount_min_cents: None,
+            amount_max_cents: None,
+        }
+    }
+
+    #[test]
+    fn match_rule_roundtrip_orders_by_priority() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        upsert_match_rule(&conn, &sample_match_rule("second", 200)).unwrap();
+        upsert_match_rule(&conn, &sample_match_rule("first", 100)).unwrap();
+
+        let rules = load_match_rules(&conn).unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].name, "first");
+        assert_eq!(rules[1].name, "second");
+        assert_eq!(rules[0].purpose_contains.as_deref(), Some("REWE"));
+        assert!(rules[0].id > 0);
+    }
+
+    #[test]
+    fn upsert_match_rule_updates_existing_id() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let id = upsert_match_rule(&conn, &sample_match_rule("orig", 100)).unwrap();
+        let mut changed = sample_match_rule("renamed", 50);
+        changed.id = id;
+        upsert_match_rule(&conn, &changed).unwrap();
+
+        let rules = load_match_rules(&conn).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].id, id);
+        assert_eq!(rules[0].name, "renamed");
+        assert_eq!(rules[0].priority, 50);
+    }
+
+    #[test]
+    fn load_match_rules_skips_inactive() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let mut inactive = sample_match_rule("off", 100);
+        inactive.active = false;
+        upsert_match_rule(&conn, &inactive).unwrap();
+        upsert_match_rule(&conn, &sample_match_rule("on", 100)).unwrap();
+
+        let active = load_match_rules(&conn).unwrap();
+        assert_eq!(active.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["on"]);
+        let all = load_all_match_rules(&conn).unwrap();
+        assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn upsert_match_rule_rejects_rule_without_condition() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let mut empty = sample_match_rule("empty", 100);
+        empty.recipient_contains = None;
+        empty.purpose_contains = None;
+        let err = upsert_match_rule(&conn, &empty).unwrap_err();
+        assert!(err.to_string().contains("Bedingung"), "{err}");
+    }
+
+    #[test]
+    fn upsert_match_rule_rejects_empty_target_and_inverted_amount_range() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let mut no_target = sample_match_rule("x", 100);
+        no_target.recipient_clean = "  ".into();
+        assert!(upsert_match_rule(&conn, &no_target).is_err());
+
+        let mut inverted = sample_match_rule("y", 100);
+        inverted.amount_min_cents = Some(100);
+        inverted.amount_max_cents = Some(-100);
+        assert!(upsert_match_rule(&conn, &inverted).is_err());
+    }
+
+    #[test]
+    fn delete_match_rule_removes_row() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let id = upsert_match_rule(&conn, &sample_match_rule("gone", 100)).unwrap();
+        delete_match_rule(&conn, id).unwrap();
+        assert!(load_all_match_rules(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn needs_migration_when_match_rules_table_is_missing() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        assert!(!needs_migration(&conn).unwrap());
+        conn.execute("DROP TABLE match_rules", []).unwrap();
+        assert!(needs_migration(&conn).unwrap());
     }
 }
