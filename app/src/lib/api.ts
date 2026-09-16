@@ -180,3 +180,40 @@ export const findDuplicateGroups = (criteria: DuplicateCriteria) =>
   invoke<DuplicateGroup[]>("find_duplicate_groups", { criteria });
 
 export const deleteTransaction = (id: number) => invoke<void>("delete_transaction", { id });
+
+export interface MatchRule {
+  id: number;
+  name: string;
+  priority: number;
+  active: boolean;
+  recipientClean: string;
+  recipientContains: string | null;
+  purposeContains: string | null;
+  ibanEquals: string | null;
+  bookingTypeEquals: string | null;
+  amountMinCents: number | null;
+  amountMaxCents: number | null;
+}
+
+export interface MatchPreview {
+  affectedCount: number;
+  manualCount: number;
+  sample: Transaction[];
+}
+
+export const listMatchRules = () => invoke<MatchRule[]>("list_match_rules");
+
+/** Returns the rule id (new or existing). */
+export const upsertMatchRule = (rule: MatchRule) => invoke<number>("upsert_match_rule", { rule });
+
+export const deleteMatchRule = (id: number) => invoke<void>("delete_match_rule", { id });
+
+export const previewMatchRule = (rule: MatchRule) => invoke<MatchPreview>("preview_match_rule", { rule });
+
+/** Returns the number of transactions changed. */
+export const applyMatchRule = (id: number, overrideManual: boolean) =>
+  invoke<number>("apply_match_rule", { input: { id, overrideManual } });
+
+/** Sets recipient_clean on the given transactions and marks them manual. */
+export const bulkSetRecipient = (transactionIds: number[], recipientClean: string) =>
+  invoke<number>("bulk_set_recipient", { input: { transactionIds, recipientClean } });
