@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
-import { getDashboardStats } from "../lib/api";
+import { getDashboardStats, DashboardStats } from "../lib/api";
 import { formatCents } from "../lib/format";
-import { useTimeframeStore } from "../lib/timeframe";
+import { useTimeframeStore, previousYearRange } from "../lib/timeframe";
 import { TimeframePicker } from "../components/TimeframePicker";
+import { delta, formatDelta, deltaColor, DeltaDirection } from "../lib/compare";
 
 const COLORS = ["#5b8def", "#f6ad55", "#68d391", "#fc8181", "#b794f4", "#4fd1c5", "#f687b3", "#f6e05e"];
 
@@ -16,12 +17,36 @@ function monthRange(yearMonth: string): { fromDate: string; toDate: string } {
   return { fromDate: iso(from), toDate: iso(to) };
 }
 
+/** Delta line under a stat tile, comparing against the same range one year earlier. */
+function StatDelta({
+  current,
+  previous,
+  favorableDirection,
+}: {
+  current: number;
+  previous: number;
+  favorableDirection: DeltaDirection;
+}) {
+  const d = delta(current, previous);
+  return (
+    <div className="stat-delta" style={{ color: deltaColor(d.cents, favorableDirection) }}>
+      {formatDelta(d)}
+    </div>
+  );
+}
+
 export function Dashboard() {
   const navigate = useNavigate();
   const { fromDate, toDate, setCustomRange } = useTimeframeStore();
   const { data, isLoading, error } = useQuery({
     queryKey: ["dashboard-stats", fromDate, toDate],
     queryFn: () => getDashboardStats({ fromDate, toDate }),
+  });
+
+  const previousYear = previousYearRange(fromDate, toDate);
+  const { data: previousData } = useQuery<DashboardStats>({
+    queryKey: ["dashboard-stats", previousYear.fromDate, previousYear.toDate],
+    queryFn: () => getDashboardStats(previousYear),
   });
 
   if (isLoading) return <div>Lade...</div>;
@@ -35,14 +60,21 @@ export function Dashboard() {
         <div className="stat-tile">
           <div className="label">Einnahmen</div>
           <div className="value">{formatCents(data.totalIncomeCents)}</div>
+          {previousData && (
+            <StatDelta current={data.totalIncomeCents} previous={previousData.totalIncomeCents} favorableDirection="up" />
+          )}
         </div>
         <div className="stat-tile">
           <div className="label">Ausgaben</div>
           <div className="value">{formatCents(data.totalExpenseCents)}</div>
+          {previousData && (
+            <StatDelta current={data.totalExpenseCents} previous={previousData.totalExpenseCents} favorableDirection="down" />
+          )}
         </div>
         <div className="stat-tile">
           <div className="label">Netto</div>
           <div className="value">{formatCents(data.netCents)}</div>
+          {previousData && <StatDelta current={data.netCents} previous={previousData.netCents} favorableDirection="up" />}
         </div>
         <div className="stat-tile">
           <div className="label">Fix vs. Variabel</div>
