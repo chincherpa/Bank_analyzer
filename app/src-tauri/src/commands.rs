@@ -1024,10 +1024,6 @@ pub fn create_backup(state: State<AppState>) -> Result<String, String> {
 pub fn list_backups(state: State<AppState>) -> Result<Vec<BackupInfo>, String> {
     let db_dir = state.db_path.parent().ok_or("No parent directory")?;
     let db_name = state.db_path.file_name().ok_or("No file name")?;
-    let pattern = format!(
-        "{}*.backup-*",
-        db_name.to_string_lossy()
-    );
 
     let mut backups = Vec::new();
     if let Ok(entries) = std::fs::read_dir(db_dir) {

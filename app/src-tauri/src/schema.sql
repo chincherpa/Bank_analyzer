@@ -86,3 +86,10 @@ CREATE TABLE IF NOT EXISTS budgets (
     active          INTEGER NOT NULL DEFAULT 1,
     UNIQUE(category_0, category_1)
 );
+
+CREATE TABLE IF NOT EXISTS filter_presets (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    filter_json TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
