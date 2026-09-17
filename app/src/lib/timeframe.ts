@@ -17,6 +17,13 @@ function daysInMonth(year: number, month: number): number {
   return new Date(year, month, 0).getDate();
 }
 
+function isoToDate(iso: string): Date {
+  const { year, month, day } = parseIsoDate(iso);
+  return new Date(year, month - 1, day);
+}
+
+const DAY_MS = 86_400_000;
+
 export type TimeframePreset =
   | "thisMonth"
   | "lastMonth"
@@ -109,6 +116,63 @@ export function shiftMonths(
  */
 export function previousYearRange(fromDate: string, toDate: string): { fromDate: string; toDate: string } {
   return shiftMonths({ fromDate, toDate }, -12);
+}
+
+/** True when [fromDate, toDate] is exactly one calendar month (day 1 through the month's last day). */
+export function isWholeMonth(fromDate: string, toDate: string): boolean {
+  const { year, month, day } = parseIsoDate(fromDate);
+  if (day !== 1) return false;
+  return toDate === isoDate(new Date(year, month, 0));
+}
+
+/** True when [fromDate, toDate] is exactly one calendar year (Jan 1 through Dec 31). */
+export function isWholeYear(fromDate: string, toDate: string): boolean {
+  const from = parseIsoDate(fromDate);
+  const to = parseIsoDate(toDate);
+  return (
+    from.month === 1 &&
+    from.day === 1 &&
+    to.year === from.year &&
+    to.month === 12 &&
+    to.day === 31
+  );
+}
+
+/**
+ * Shifts a whole-month range by `deltaMonths`, keeping it a whole month.
+ * `shiftMonths` alone would preserve `toDate`'s day-of-month (clamped), which
+ * is wrong here — e.g. Feb 28 shifted by +1 month would land on Mar 28
+ * instead of Mar 31. Shifting the (always-safe) day-1 `fromDate` via
+ * `shiftMonths` gives the target month, then the target month's own last day
+ * is recomputed directly.
+ */
+export function shiftWholeMonth(fromDate: string, deltaMonths: number): { fromDate: string; toDate: string } {
+  const shiftedFrom = shiftMonths({ fromDate, toDate: fromDate }, deltaMonths).fromDate;
+  const { year, month } = parseIsoDate(shiftedFrom);
+  return { fromDate: shiftedFrom, toDate: isoDate(new Date(year, month, 0)) };
+}
+
+/** Shifts a whole-year range by `deltaYears`, keeping it Jan 1 – Dec 31. */
+export function shiftWholeYear(fromDate: string, deltaYears: number): { fromDate: string; toDate: string } {
+  const year = parseIsoDate(fromDate).year + deltaYears;
+  return { fromDate: `${year}-01-01`, toDate: `${year}-12-31` };
+}
+
+/** Shifts an arbitrary range by its own length in days, applied to both bounds. */
+export function shiftByRangeLength(
+  fromDate: string,
+  toDate: string,
+  direction: 1 | -1
+): { fromDate: string; toDate: string } {
+  const from = isoToDate(fromDate);
+  const to = isoToDate(toDate);
+  const lengthDays = Math.round((to.getTime() - from.getTime()) / DAY_MS);
+  const deltaDays = direction * lengthDays;
+  const newFrom = new Date(from);
+  newFrom.setDate(newFrom.getDate() + deltaDays);
+  const newTo = new Date(to);
+  newTo.setDate(newTo.getDate() + deltaDays);
+  return { fromDate: isoDate(newFrom), toDate: isoDate(newTo) };
 }
 
 export const useTimeframeStore = create<TimeframeState>((set) => ({
