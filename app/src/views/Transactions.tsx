@@ -92,7 +92,7 @@ function TransactionsTable() {
   const [search, setSearch] = useState(() => searchParams.get("recipient") ?? "");
   const [noteSearch, setNoteSearch] = useState("");
   const [purposeSearch, setPurposeSearch] = useState("");
-  const [category0, setCategory0] = useState("");
+  const [category0, setCategory0] = useState(() => searchParams.get("category0") ?? "");
   const [category1, setCategory1] = useState("");
   const [category2, setCategory2] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -114,7 +114,13 @@ function TransactionsTable() {
       }),
   });
 
-  const [amountRange, setAmountRange] = useState<[number, number] | null>(null);
+  const minParam = searchParams.get("min");
+  const maxParam = searchParams.get("max");
+  const minCents = minParam ? Math.ceil(parseFloat(minParam) * 100) : null;
+  const maxCents = maxParam ? Math.floor(parseFloat(maxParam) * 100) : null;
+  const [amountRange, setAmountRange] = useState<[number, number] | null>(
+    minCents !== null || maxCents !== null ? [minCents ?? -Infinity, maxCents ?? Infinity] : null
+  );
   const [redThreshold, setRedThreshold] = useState(-10000);
 
   const amountBounds = useMemo<[number, number]>(() => {

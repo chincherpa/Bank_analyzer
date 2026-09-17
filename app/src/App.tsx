@@ -13,6 +13,7 @@ import { DuplicateFinder } from "./views/DuplicateFinder";
 import { FixedCosts } from "./views/FixedCosts";
 import { Budgets } from "./views/Budgets";
 import { RecipientProfile } from "./views/RecipientProfile";
+import { CommandPalette } from "./components/CommandPalette";
 import "./App.css";
 
 const queryClient = new QueryClient();
@@ -77,6 +78,7 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
+        <CommandPalette />
         <div className="app-shell">
           <Nav />
           <main className="app-main">
