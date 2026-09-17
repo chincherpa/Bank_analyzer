@@ -82,6 +82,46 @@ interface DraftBudget {
   amountText: string;
 }
 
+/**
+ * Category0/category1 dropdown pair, shared by the existing-budget rows and
+ * the draft/"Neu" row so there is a single implementation of the picker.
+ */
+function CategorySelectPair({
+  category0,
+  category1,
+  category0Options,
+  category1OptionsFor,
+  onCategory0Change,
+  onCategory1Change,
+}: {
+  category0: string;
+  category1: string | null;
+  category0Options: string[];
+  category1OptionsFor: (category0: string) => string[];
+  onCategory0Change: (value: string) => void;
+  onCategory1Change: (value: string | null) => void;
+}) {
+  return (
+    <>
+      <td>
+        <select value={category0} onChange={(e) => onCategory0Change(e.target.value)}>
+          {category0Options.map((c) => (
+            <option key={c} value={c}>{c}</option>
+          ))}
+        </select>
+      </td>
+      <td>
+        <select value={category1 ?? ""} onChange={(e) => onCategory1Change(e.target.value || null)}>
+          <option value="">Alle</option>
+          {category1OptionsFor(category0).map((c) => (
+            <option key={c} value={c}>{c}</option>
+          ))}
+        </select>
+      </td>
+    </>
+  );
+}
+
 export function Budgets() {
   const queryClient = useQueryClient();
   const { fromDate, toDate } = useTimeframeStore();
@@ -136,6 +176,16 @@ export function Budgets() {
     refresh();
   }
 
+  /** Retargets an existing budget row's category via the id-based upsert path. */
+  async function updateCategory(budget: Budget, patch: { category0: string; category1: string | null }) {
+    try {
+      await upsertBudget({ ...budget, ...patch });
+      refresh();
+    } catch (err) {
+      alert(`Kategorie konnte nicht geändert werden (evtl. existiert für diese Kategorie schon ein Budget): ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   async function remove(budget: Budget) {
     const label = budget.category1 ? `${budget.category0} / ${budget.category1}` : budget.category0;
     if (!confirm(`Budget für „${label}“ löschen?`)) return;
@@ -185,8 +235,14 @@ export function Budgets() {
             const status = statusById.get(b.id);
             return (
               <tr key={b.id} style={{ opacity: b.active ? 1 : 0.5 }}>
-                <td>{b.category0}</td>
-                <td>{b.category1 ?? <span className="hint">Alle</span>}</td>
+                <CategorySelectPair
+                  category0={b.category0}
+                  category1={b.category1}
+                  category0Options={category0Options}
+                  category1OptionsFor={category1OptionsFor}
+                  onCategory0Change={(value) => updateCategory(b, { category0: value, category1: null })}
+                  onCategory1Change={(value) => updateCategory(b, { category0: b.category0, category1: value })}
+                />
                 <td><AmountCell budget={b} onSaved={refresh} /></td>
                 <td>{status ? formatCents(status.spentCents) : "–"}</td>
                 <td><BudgetProgressBar status={status} /></td>
@@ -197,21 +253,14 @@ export function Budgets() {
           })}
           {drafts.map((draft, i) => (
             <tr key={`draft-${i}`}>
-              <td>
-                <select value={draft.category0} onChange={(e) => updateDraft(i, { category0: e.target.value, category1: null })}>
-                  {category0Options.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </td>
-              <td>
-                <select value={draft.category1 ?? ""} onChange={(e) => updateDraft(i, { category1: e.target.value || null })}>
-                  <option value="">Alle</option>
-                  {category1OptionsFor(draft.category0).map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </td>
+              <CategorySelectPair
+                category0={draft.category0}
+                category1={draft.category1}
+                category0Options={category0Options}
+                category1OptionsFor={category1OptionsFor}
+                onCategory0Change={(value) => updateDraft(i, { category0: value, category1: null })}
+                onCategory1Change={(value) => updateDraft(i, { category1: value })}
+              />
               <td>
                 <input
                   value={draft.amountText}
