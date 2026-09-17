@@ -2,8 +2,10 @@
 body { margin: 0; font-family: system-ui, sans-serif; background: #0f1115; color: #e6e8eb; }
 .app-shell { display: flex; height: 100vh; overflow: hidden; }
 .app-nav { display: flex; flex-direction: column; flex-shrink: 0; width: 200px; padding: 1rem; border-right: 1px solid #2a2d34; gap: 0.5rem; overflow-y: auto; }
-.app-nav a { color: #a8adb8; text-decoration: none; padding: 0.5rem 0.75rem; border-radius: 6px; }
+.app-nav a { color: #a8adb8; text-decoration: none; padding: 0.5rem 0.75rem; border-radius: 6px; display: flex; align-items: center; gap: 0.5rem; }
 .app-nav a.active { background: #1e2128; color: #fff; }
+.nav-link-badge { position: relative; }
+.badge { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; border-radius: 11px; background: #f04a4a; color: #fff; font-size: 0.75rem; font-weight: 700; padding: 0 0.4rem; }
 .app-nav-reload { margin-top: auto; }
 .app-main { flex: 1; min-width: 0; padding: 1.5rem; overflow-y: auto; }
 .app-loading, .app-error { display: flex; align-items: center; justify-content: center; height: 100vh; }

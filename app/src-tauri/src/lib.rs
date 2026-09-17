@@ -67,6 +67,7 @@ pub fn run() {
             commands::get_balance_anchor,
             commands::set_balance_anchor,
             commands::get_daily_totals,
+            commands::get_review_count,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

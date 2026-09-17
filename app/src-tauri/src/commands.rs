@@ -994,6 +994,18 @@ pub fn list_import_batches(state: State<AppState>) -> Result<Vec<crate::models::
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub fn get_review_count(state: State<AppState>) -> Result<i64, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut stmt = conn.prepare(
+        "SELECT COUNT(*) FROM transactions t
+         LEFT JOIN category_rules cr ON t.recipient_clean = cr.recipient_clean
+         WHERE t.category_source IS NULL OR t.category_source = 'fuzzy' OR cr.category_0 IS NULL"
+    ).map_err(|e| e.to_string())?;
+    let count: i64 = stmt.query_row([], |row| row.get(0)).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

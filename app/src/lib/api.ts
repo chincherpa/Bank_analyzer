@@ -283,3 +283,5 @@ export interface DailyTotal {
 
 export const getDailyTotals = (filter: { fromDate?: string; toDate?: string }) =>
   invoke<DailyTotal[]>("get_daily_totals", { filter });
+
+export const getReviewCount = () => invoke<number>("get_review_count");

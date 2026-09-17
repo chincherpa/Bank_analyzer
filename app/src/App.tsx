@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, NavLink } from "react-router-dom";
-import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
-import { initDb } from "./lib/api";
+import { QueryClient, QueryClientProvider, useQueryClient, useQuery } from "@tanstack/react-query";
+import { initDb, getReviewCount } from "./lib/api";
 import { Dashboard } from "./views/Dashboard";
 import { Transactions } from "./views/Transactions";
 import { CategoryTrends } from "./views/CategoryTrends";
@@ -20,6 +20,10 @@ const queryClient = new QueryClient();
 function Nav() {
   const queryClient = useQueryClient();
   const [reloading, setReloading] = useState(false);
+  const { data: reviewCount = 0 } = useQuery({
+    queryKey: ["review-count"],
+    queryFn: getReviewCount,
+  });
 
   const handleReload = async () => {
     setReloading(true);
@@ -34,7 +38,10 @@ function Nav() {
   return (
     <nav className="app-nav">
       <NavLink to="/" end>Dashboard</NavLink>
-      <NavLink to="/transactions">Transaktionen</NavLink>
+      <NavLink to="/transactions" className="nav-link-badge">
+        Transaktionen
+        {reviewCount > 0 && <span className="badge">{reviewCount}</span>}
+      </NavLink>
       <NavLink to="/sankey">Sankey-Diagramm</NavLink>
       <NavLink to="/trends">Kategorie-Trends</NavLink>
       <NavLink to="/fixed">Fixkosten</NavLink>
