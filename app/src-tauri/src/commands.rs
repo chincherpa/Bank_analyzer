@@ -493,6 +493,55 @@ pub fn get_dashboard_stats(state: State<AppState>, filter: StatsFilter) -> Resul
     })
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyCategoryBucket {
+    pub year_month: String, // "2025-04"
+    pub category_0: String,
+    pub category_1: Option<String>,
+    pub is_fixed: bool,
+    pub income_cents: i64,
+    pub expense_cents: i64,
+    pub count: i64,
+}
+
+#[tauri::command]
+pub fn get_monthly_category_totals(state: State<AppState>, filter: StatsFilter) -> Result<Vec<MonthlyCategoryBucket>, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    get_monthly_category_totals_impl(&conn, &filter)
+}
+
+fn get_monthly_category_totals_impl(conn: &rusqlite::Connection, filter: &StatsFilter) -> Result<Vec<MonthlyCategoryBucket>, String> {
+    let from = filter.from_date.clone().unwrap_or_else(|| "2000-01-01".to_string());
+    let to = filter.to_date.clone().unwrap_or_else(|| "9999-12-31".to_string());
+
+    let mut stmt = conn.prepare(
+        "SELECT substr(t.booking_day, 1, 7) AS ym,
+            COALESCE(cr.category_0, 'Unkategorisiert'),
+            cr.category_1,
+            COALESCE(cr.is_fixed, 0),
+            COALESCE(SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END), 0),
+            COUNT(*)
+         FROM transactions t LEFT JOIN category_rules cr ON cr.recipient_clean = t.recipient_clean
+         WHERE t.booking_day BETWEEN ?1 AND ?2
+         GROUP BY ym, cr.category_0, cr.category_1, COALESCE(cr.is_fixed, 0)
+         ORDER BY ym"
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(rusqlite::params![from, to], |row| {
+        Ok(MonthlyCategoryBucket {
+            year_month: row.get(0)?,
+            category_0: row.get(1)?,
+            category_1: row.get(2)?,
+            is_fixed: row.get(3)?,
+            income_cents: row.get(4)?,
+            expense_cents: row.get(5)?,
+            count: row.get(6)?,
+        })
+    }).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn get_category_rules(state: State<AppState>) -> Result<Vec<crate::models::CategoryRule>, String> {
     let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -933,5 +982,73 @@ mod tests {
         assert_eq!(by_id(b).recipient_clean.as_deref(), Some("Tanken"));
         assert_eq!(by_id(untouched).recipient_clean, None);
         assert!(bulk_set_recipient_impl(&conn, &[a], " ").is_err());
+    }
+
+    #[test]
+    fn get_monthly_category_totals_groups_by_month_category_and_fixed_flag() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        db::upsert_rule(&conn, &crate::models::CategoryRule {
+            id: 0,
+            recipient_clean: "Vermieter".into(),
+            category_0: "Wohnen".into(),
+            category_1: Some("Miete".into()),
+            category_2: None,
+            is_fixed: true,
+            flow_type: None,
+        }).unwrap();
+
+        let mut rent_aug = sample_tx("hash-rent-aug");
+        rent_aug.booking_day = "2026-08-05".into();
+        rent_aug.recipient_clean = Some("Vermieter".into());
+        rent_aug.amount_cents = -80000;
+        db::insert_transaction(&conn, &rent_aug).unwrap();
+
+        let mut rent_sep = sample_tx("hash-rent-sep");
+        rent_sep.booking_day = "2026-09-05".into();
+        rent_sep.recipient_clean = Some("Vermieter".into());
+        rent_sep.amount_cents = -80000;
+        db::insert_transaction(&conn, &rent_sep).unwrap();
+
+        let mut salary_aug = sample_tx("hash-salary-aug");
+        salary_aug.booking_day = "2026-08-25".into();
+        salary_aug.recipient_clean = None; // no matching rule -> Unkategorisiert
+        salary_aug.amount_cents = 250000;
+        db::insert_transaction(&conn, &salary_aug).unwrap();
+
+        let buckets = get_monthly_category_totals_impl(&conn, &StatsFilter::default()).unwrap();
+        assert_eq!(buckets.len(), 3);
+
+        let rent = buckets.iter().find(|b| b.year_month == "2026-08" && b.category_0 == "Wohnen").unwrap();
+        assert_eq!(rent.category_1.as_deref(), Some("Miete"));
+        assert!(rent.is_fixed);
+        assert_eq!(rent.expense_cents, 80000);
+        assert_eq!(rent.income_cents, 0);
+        assert_eq!(rent.count, 1);
+
+        let uncategorized = buckets.iter().find(|b| b.year_month == "2026-08" && b.category_0 == "Unkategorisiert").unwrap();
+        assert_eq!(uncategorized.category_1, None);
+        assert!(!uncategorized.is_fixed);
+        assert_eq!(uncategorized.income_cents, 250000);
+        assert_eq!(uncategorized.expense_cents, 0);
+
+        let rent_sep_bucket = buckets.iter().find(|b| b.year_month == "2026-09").unwrap();
+        assert_eq!(rent_sep_bucket.expense_cents, 80000);
+    }
+
+    #[test]
+    fn get_monthly_category_totals_filters_by_date_range() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        let mut in_range = sample_tx("hash-in");
+        in_range.booking_day = "2026-08-07".into();
+        db::insert_transaction(&conn, &in_range).unwrap();
+
+        let mut out_of_range = sample_tx("hash-out");
+        out_of_range.booking_day = "2026-01-01".into();
+        db::insert_transaction(&conn, &out_of_range).unwrap();
+
+        let filter = StatsFilter { from_date: Some("2026-08-01".into()), to_date: Some("2026-08-31".into()) };
+        let buckets = get_monthly_category_totals_impl(&conn, &filter).unwrap();
+        assert_eq!(buckets.len(), 1);
+        assert_eq!(buckets[0].year_month, "2026-08");
     }
 }

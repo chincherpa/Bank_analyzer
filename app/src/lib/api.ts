@@ -75,6 +75,16 @@ export interface DashboardStats {
   topRecipients: RecipientBucket[];
 }
 
+export interface MonthlyCategoryBucket {
+  yearMonth: string;
+  category0: string;
+  category1: string | null;
+  isFixed: boolean;
+  incomeCents: number;
+  expenseCents: number;
+  count: number;
+}
+
 export interface CategoryRule {
   id: number;
   recipientClean: string;
@@ -152,6 +162,9 @@ export const updateTransactionNote = (transactionId: number, note: string | null
 
 export const getDashboardStats = (filter: { fromDate?: string; toDate?: string }) =>
   invoke<DashboardStats>("get_dashboard_stats", { filter });
+
+export const getMonthlyCategoryTotals = (filter: { fromDate?: string; toDate?: string }) =>
+  invoke<MonthlyCategoryBucket[]>("get_monthly_category_totals", { filter });
 
 export const getCategoryRules = () => invoke<CategoryRule[]>("get_category_rules");
 
