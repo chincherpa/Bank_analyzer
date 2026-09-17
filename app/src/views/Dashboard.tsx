@@ -232,7 +232,7 @@ export function Dashboard() {
             <tbody>
               {data.topRecipients.map((r) => (
                 <tr key={r.recipient}>
-                  <td>{r.recipient}</td>
+                  <td><Link to={`/recipient/${encodeURIComponent(r.recipient)}`}>{r.recipient}</Link></td>
                   <td>{formatCents(r.totalCents)}</td>
                 </tr>
               ))}

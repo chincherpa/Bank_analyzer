@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, Link } from "react-router-dom";
 import { getTransactions, updateTransactionNote, Transaction } from "../lib/api";
 import { formatCents, formatDate } from "../lib/format";
 import { useTimeframeStore } from "../lib/timeframe";
@@ -387,16 +387,10 @@ function TransactionsTable() {
                   style={{ cursor: "pointer" }}
                 >
                   <td>{formatDate(t.bookingDay)}</td>
-                  <td>
-                    <button
-                      className="link-button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSearch(t.recipientClean ?? t.recipientRaw);
-                      }}
-                    >
+                  <td onClick={(e) => e.stopPropagation()}>
+                    <Link to={`/recipient/${encodeURIComponent(t.recipientClean ?? t.recipientRaw)}`} style={{ color: "inherit" }}>
                       {t.recipientClean ?? t.recipientRaw}
-                    </button>
+                    </Link>
                   </td>
                   <td>
                     {t.purpose}

@@ -234,7 +234,7 @@ export function FixedCosts() {
             const c = g.priceChange!;
             return (
               <div key={g.recipient} className="fixed-warning-row">
-                <Link to={`/transactions?recipient=${encodeURIComponent(g.recipient)}`}>{g.recipient}</Link>
+                <Link to={`/recipient/${encodeURIComponent(g.recipient)}`}>{g.recipient}</Link>
                 <span>
                   {formatCents(c.fromCents)} → {formatCents(c.toCents)} <DeltaBadge change={c} />{" "}
                   <span className="hint">seit {formatDate(c.changedOn)}</span>
@@ -249,7 +249,7 @@ export function FixedCosts() {
           {inactiveGroups.length === 0 && <p className="hint">Alle Fixkosten laufen im erwarteten Rhythmus.</p>}
           {inactiveGroups.map((g) => (
             <div key={g.recipient} className="fixed-warning-row">
-              <Link to={`/transactions?recipient=${encodeURIComponent(g.recipient)}`}>{g.recipient}</Link>
+              <Link to={`/recipient/${encodeURIComponent(g.recipient)}`}>{g.recipient}</Link>
               <span className="hint">
                 {g.interval}, zuletzt {formatDate(g.lastBookingDay)} ({formatCents(g.lastAmountCents)})
               </span>
@@ -269,7 +269,7 @@ export function FixedCosts() {
             {allChanges.map((c) => (
               <tr key={`${c.recipient}-${c.changedOn}`}>
                 <td>{formatDate(c.changedOn)}</td>
-                <td><Link to={`/transactions?recipient=${encodeURIComponent(c.recipient)}`} style={{ color: "inherit" }}>{c.recipient}</Link></td>
+                <td><Link to={`/recipient/${encodeURIComponent(c.recipient)}`} style={{ color: "inherit" }}>{c.recipient}</Link></td>
                 <td style={{ textAlign: "right" }}>{formatCents(c.fromCents)}</td>
                 <td style={{ textAlign: "right" }}>{formatCents(c.toCents)}</td>
                 <td style={{ textAlign: "right" }}><DeltaBadge change={c} /></td>
@@ -313,7 +313,7 @@ export function FixedCosts() {
                 >
                   {expanded === r.recipient ? "▾" : "▸"}
                 </button>{" "}
-                <Link to={`/transactions?recipient=${encodeURIComponent(r.recipient)}`} style={{ color: "inherit" }}>
+                <Link to={`/recipient/${encodeURIComponent(r.recipient)}`} style={{ color: "inherit" }}>
                   {r.recipient}
                 </Link>
                 {r.inactive && <span className="hint"> (inaktiv)</span>}

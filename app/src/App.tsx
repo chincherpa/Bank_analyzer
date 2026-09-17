@@ -12,6 +12,7 @@ import { SankeyDiagram } from "./views/SankeyDiagram";
 import { DuplicateFinder } from "./views/DuplicateFinder";
 import { FixedCosts } from "./views/FixedCosts";
 import { Budgets } from "./views/Budgets";
+import { RecipientProfile } from "./views/RecipientProfile";
 import "./App.css";
 
 const queryClient = new QueryClient();
@@ -83,6 +84,7 @@ function App() {
               <Route path="/import" element={<Import />} />
               <Route path="/categories" element={<CategoryManagement />} />
               <Route path="/duplicates" element={<DuplicateFinder />} />
+              <Route path="/recipient/:name" element={<RecipientProfile />} />
             </Routes>
           </main>
         </div>

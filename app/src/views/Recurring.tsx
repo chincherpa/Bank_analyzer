@@ -36,7 +36,7 @@ export function Recurring() {
         return (
           <Link
             key={recipient}
-            to={`/transactions?recipient=${encodeURIComponent(recipient)}`}
+            to={`/recipient/${encodeURIComponent(recipient)}`}
             style={{ display: "block", marginBottom: "1rem", borderBottom: "1px solid #2a2d34", paddingBottom: "0.5rem", color: "inherit", textDecoration: "none" }}
           >
             <strong>{recipient}</strong> — {txs.length}x, zuletzt {formatDate(last.bookingDay)}: {formatCents(last.amountCents)}

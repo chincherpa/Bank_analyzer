@@ -46,6 +46,7 @@ pub fn run() {
             commands::upsert_recipient_alias,
             commands::update_transaction_note,
             commands::get_dashboard_stats,
+            commands::get_recipient_stats,
             commands::get_monthly_category_totals,
             commands::get_category_rules,
             commands::upsert_category_rule,

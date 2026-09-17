@@ -37,6 +37,7 @@ export interface TransactionFilter {
   category1?: string;
   category2?: string;
   recipientSearch?: string;
+  recipientExact?: string;
   noteSearch?: string;
   isFixed?: boolean;
   needsReview?: boolean;
@@ -74,6 +75,19 @@ export interface DashboardStats {
   fixedVsVariable: { fixedCents: number; variableCents: number };
   topRecipients: RecipientBucket[];
 }
+
+export interface RecipientStats {
+  totalCents: number;
+  count: number;
+  avgCents: number;
+  firstDay: string;
+  lastDay: string;
+  monthly: MonthlyBucket[];
+  byCategory: CategoryBucket[];
+}
+
+export const getRecipientStats = (recipientClean: string) =>
+  invoke<RecipientStats>("get_recipient_stats", { recipientClean });
 
 export interface MonthlyCategoryBucket {
   yearMonth: string;

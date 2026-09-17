@@ -202,6 +202,7 @@ pub struct TransactionFilter {
     pub category_1: Option<String>,
     pub category_2: Option<String>,
     pub recipient_search: Option<String>,
+    pub recipient_exact: Option<String>,
     pub note_search: Option<String>,
     pub is_fixed: Option<bool>,
     pub needs_review: Option<bool>,     // true => category_source IS NULL OR = 'fuzzy'
@@ -283,6 +284,10 @@ fn get_transactions_impl(conn: &rusqlite::Connection, filter: &TransactionFilter
         let pattern = format!("%{v}%");
         params.push(Box::new(pattern.clone()));
         params.push(Box::new(pattern));
+    }
+    if let Some(v) = &filter.recipient_exact {
+        sql.push_str(" AND t.recipient_clean = ?");
+        params.push(Box::new(v.clone()));
     }
     if let Some(v) = &filter.note_search {
         sql.push_str(" AND t.note LIKE ?");
@@ -490,6 +495,77 @@ pub fn get_dashboard_stats(state: State<AppState>, filter: StatsFilter) -> Resul
         by_category_0,
         fixed_vs_variable: FixedVsVariable { fixed_cents, variable_cents },
         top_recipients,
+    })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipientStats {
+    pub total_cents: i64,
+    pub count: i64,
+    pub avg_cents: i64,
+    pub first_day: String,
+    pub last_day: String,
+    pub monthly: Vec<MonthlyBucket>,
+    pub by_category: Vec<CategoryBucket>,
+}
+
+/// Profile stats for one recipient (exact `recipient_clean` match — this is
+/// the "profile" identity, not the fuzzy `recipient_search` used elsewhere).
+/// A recipient with no transactions (e.g. reached via a stale link, or a
+/// `category_rules` row with nothing booked yet) yields zeroed/empty fields
+/// rather than an error, since every numeric aggregate here is NULL-safe via
+/// COALESCE/optional MIN-MAX — the empty state falls out of the query for free.
+#[tauri::command]
+pub fn get_recipient_stats(state: State<AppState>, recipient_clean: String) -> Result<RecipientStats, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    get_recipient_stats_impl(&conn, &recipient_clean)
+}
+
+fn get_recipient_stats_impl(conn: &rusqlite::Connection, recipient_clean: &str) -> Result<RecipientStats, String> {
+    let (total_cents, count, expense_count, first_day, last_day): (i64, i64, i64, Option<String>, Option<String>) = conn.query_row(
+        "SELECT
+            COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0),
+            COUNT(*),
+            COALESCE(SUM(CASE WHEN amount_cents < 0 THEN 1 ELSE 0 END), 0),
+            MIN(booking_day),
+            MAX(booking_day)
+         FROM transactions WHERE recipient_clean = ?1",
+        rusqlite::params![recipient_clean],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+    ).map_err(|e| e.to_string())?;
+
+    let avg_cents = if expense_count == 0 { 0 } else { total_cents / expense_count };
+
+    let mut monthly_stmt = conn.prepare(
+        "SELECT substr(booking_day, 1, 7) AS ym,
+            COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0)
+         FROM transactions WHERE recipient_clean = ?1
+         GROUP BY ym ORDER BY ym"
+    ).map_err(|e| e.to_string())?;
+    let monthly = monthly_stmt.query_map(rusqlite::params![recipient_clean], |row| {
+        Ok(MonthlyBucket { year_month: row.get(0)?, income_cents: row.get(1)?, expense_cents: row.get(2)? })
+    }).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+
+    let mut cat_stmt = conn.prepare(
+        "SELECT COALESCE(cr.category_0, 'Unkategorisiert'), SUM(-t.amount_cents)
+         FROM transactions t LEFT JOIN category_rules cr ON cr.recipient_clean = t.recipient_clean
+         WHERE t.recipient_clean = ?1 AND t.amount_cents < 0
+         GROUP BY 1 ORDER BY 2 DESC"
+    ).map_err(|e| e.to_string())?;
+    let by_category = cat_stmt.query_map(rusqlite::params![recipient_clean], |row| {
+        Ok(CategoryBucket { category: row.get(0)?, total_cents: row.get(1)? })
+    }).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+
+    Ok(RecipientStats {
+        total_cents,
+        count,
+        avg_cents,
+        first_day: first_day.unwrap_or_default(),
+        last_day: last_day.unwrap_or_default(),
+        monthly,
+        by_category,
     })
 }
 
@@ -1053,6 +1129,97 @@ mod tests {
 
         let rent_sep_bucket = buckets.iter().find(|b| b.year_month == "2026-09").unwrap();
         assert_eq!(rent_sep_bucket.expense_cents, 80000);
+    }
+
+    #[test]
+    fn get_recipient_stats_aggregates_expenses_income_and_categories() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        db::upsert_rule(&conn, &crate::models::CategoryRule {
+            id: 0,
+            recipient_clean: "Vermieter".into(),
+            category_0: "Wohnen".into(),
+            category_1: Some("Miete".into()),
+            category_2: None,
+            is_fixed: true,
+            flow_type: None,
+        }).unwrap();
+
+        let mut rent_aug = sample_tx("hash-rent-aug");
+        rent_aug.booking_day = "2026-08-05".into();
+        rent_aug.recipient_clean = Some("Vermieter".into());
+        rent_aug.amount_cents = -80000;
+        db::insert_transaction(&conn, &rent_aug).unwrap();
+
+        let mut rent_sep = sample_tx("hash-rent-sep");
+        rent_sep.booking_day = "2026-09-05".into();
+        rent_sep.recipient_clean = Some("Vermieter".into());
+        rent_sep.amount_cents = -82000;
+        db::insert_transaction(&conn, &rent_sep).unwrap();
+
+        // A refund/income booking for the same recipient should count towards
+        // `count` and the month's income_cents, but not towards total_cents/avg_cents.
+        let mut refund = sample_tx("hash-refund");
+        refund.booking_day = "2026-09-10".into();
+        refund.recipient_clean = Some("Vermieter".into());
+        refund.amount_cents = 5000;
+        db::insert_transaction(&conn, &refund).unwrap();
+
+        // A different recipient must not leak into these stats.
+        let mut other = sample_tx("hash-other");
+        other.recipient_clean = Some("Sonstiges".into());
+        other.amount_cents = -100;
+        db::insert_transaction(&conn, &other).unwrap();
+
+        let stats = get_recipient_stats_impl(&conn, "Vermieter").unwrap();
+        assert_eq!(stats.total_cents, 80000 + 82000);
+        assert_eq!(stats.count, 3);
+        assert_eq!(stats.avg_cents, (80000 + 82000) / 2);
+        assert_eq!(stats.first_day, "2026-08-05");
+        assert_eq!(stats.last_day, "2026-09-10");
+
+        assert_eq!(stats.monthly.len(), 2);
+        let aug = stats.monthly.iter().find(|m| m.year_month == "2026-08").unwrap();
+        assert_eq!(aug.expense_cents, 80000);
+        assert_eq!(aug.income_cents, 0);
+        let sep = stats.monthly.iter().find(|m| m.year_month == "2026-09").unwrap();
+        assert_eq!(sep.expense_cents, 82000);
+        assert_eq!(sep.income_cents, 5000);
+
+        assert_eq!(stats.by_category.len(), 1);
+        assert_eq!(stats.by_category[0].category, "Wohnen");
+        assert_eq!(stats.by_category[0].total_cents, 80000 + 82000);
+    }
+
+    #[test]
+    fn get_recipient_stats_returns_zeroed_state_for_unknown_recipient() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        let stats = get_recipient_stats_impl(&conn, "Nichtvorhanden").unwrap();
+        assert_eq!(stats.total_cents, 0);
+        assert_eq!(stats.count, 0);
+        assert_eq!(stats.avg_cents, 0);
+        assert_eq!(stats.first_day, "");
+        assert_eq!(stats.last_day, "");
+        assert!(stats.monthly.is_empty());
+        assert!(stats.by_category.is_empty());
+    }
+
+    #[test]
+    fn get_transactions_recipient_exact_matches_only_that_recipient() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        let mut a = sample_tx("hash-a");
+        a.recipient_clean = Some("Rewe".into());
+        db::insert_transaction(&conn, &a).unwrap();
+        let mut b = sample_tx("hash-b");
+        b.recipient_clean = Some("Rewe Markt".into());
+        db::insert_transaction(&conn, &b).unwrap();
+        let mut c = sample_tx("hash-c");
+        c.recipient_clean = None; // recipient_raw still contains "Rewe"-like text is irrelevant here
+        db::insert_transaction(&conn, &c).unwrap();
+
+        let filter = TransactionFilter { recipient_exact: Some("Rewe".into()), ..Default::default() };
+        let txs = get_transactions_impl(&conn, &filter).unwrap();
+        assert_eq!(txs.len(), 1);
+        assert_eq!(txs[0].recipient_clean.as_deref(), Some("Rewe"));
     }
 
     #[test]
