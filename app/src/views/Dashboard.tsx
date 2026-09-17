@@ -1,11 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
-import { getDashboardStats, DashboardStats } from "../lib/api";
+import { getDashboardStats, DashboardStats, getBudgets, getMonthlyCategoryTotals } from "../lib/api";
 import { formatCents } from "../lib/format";
 import { useTimeframeStore, previousYearRange } from "../lib/timeframe";
 import { TimeframePicker } from "../components/TimeframePicker";
 import { delta, formatDelta, deltaColor, DeltaDirection } from "../lib/compare";
+import { budgetStatus } from "../lib/budgets";
+import { BudgetProgressBar } from "./Budgets";
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
 
 const COLORS = ["#5b8def", "#f6ad55", "#68d391", "#fc8181", "#b794f4", "#4fd1c5", "#f687b3", "#f6e05e"];
 
@@ -49,6 +55,15 @@ export function Dashboard() {
     queryFn: () => getDashboardStats(previousYear),
   });
 
+  const { data: budgets } = useQuery({ queryKey: ["budgets"], queryFn: getBudgets });
+  const { data: monthlyBuckets } = useQuery({
+    queryKey: ["monthly-category-totals", fromDate, toDate],
+    queryFn: () => getMonthlyCategoryTotals({ fromDate, toDate }),
+  });
+  const topBudgets = [...budgetStatus(budgets ?? [], monthlyBuckets ?? [], { fromDate, toDate }, todayIso())]
+    .sort((a, b) => b.percent - a.percent)
+    .slice(0, 3);
+
   if (isLoading) return <div>Lade...</div>;
   if (error) return <div>Fehler: {String(error)}</div>;
   if (!data) return null;
@@ -83,6 +98,24 @@ export function Dashboard() {
           </div>
         </div>
       </div>
+
+      {topBudgets.length > 0 && (
+        <div className="stat-tile" style={{ marginBottom: "1.5rem" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div className="label">Budgets</div>
+            <Link to="/budgets">alle anzeigen</Link>
+          </div>
+          {topBudgets.map((status) => (
+            <div className="budget-widget-row" key={status.budget.id}>
+              <div className="budget-widget-row-label">
+                <span>{status.budget.category1 ? `${status.budget.category0} / ${status.budget.category1}` : status.budget.category0}</span>
+                <span>{formatCents(status.spentCents)} / {formatCents(status.budgetCents)}</span>
+              </div>
+              <BudgetProgressBar status={status} />
+            </div>
+          ))}
+        </div>
+      )}
 
       <h3>Einnahmen/Ausgaben pro Monat</h3>
       <ResponsiveContainer width="100%" height={280}>

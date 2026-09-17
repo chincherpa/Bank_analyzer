@@ -230,3 +230,23 @@ export const applyMatchRule = (id: number, overrideManual: boolean) =>
 /** Sets recipient_clean on the given transactions and marks them manual. */
 export const bulkSetRecipient = (transactionIds: number[], recipientClean: string) =>
   invoke<number>("bulk_set_recipient", { input: { transactionIds, recipientClean } });
+
+/**
+ * A monthly spending target for a category. `category1 = null` means the
+ * budget applies to the whole `category0` (all its sub-categories); a set
+ * `category1` narrows it to that exact pair.
+ */
+export interface Budget {
+  id: number;
+  category0: string;
+  category1: string | null;
+  monthlyCents: number;
+  active: boolean;
+}
+
+export const getBudgets = () => invoke<Budget[]>("get_budgets");
+
+/** Returns the budget id (new or existing). */
+export const upsertBudget = (budget: Budget) => invoke<number>("upsert_budget", { budget });
+
+export const deleteBudget = (id: number) => invoke<void>("delete_budget", { id });

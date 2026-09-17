@@ -817,6 +817,26 @@ fn bulk_set_recipient_impl(conn: &rusqlite::Connection, ids: &[i64], recipient_c
     set_recipient_for_ids(conn, ids, recipient_clean, "manual")
 }
 
+// ---- Budgets -----------------------------------------------------------
+
+#[tauri::command]
+pub fn get_budgets(state: State<AppState>) -> Result<Vec<crate::models::Budget>, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    db::load_budgets(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn upsert_budget(state: State<AppState>, budget: crate::models::Budget) -> Result<i64, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    db::upsert_budget(&conn, &budget).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_budget(state: State<AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    db::delete_budget(&conn, id).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn list_import_batches(state: State<AppState>) -> Result<Vec<crate::models::ImportBatch>, String> {
     let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

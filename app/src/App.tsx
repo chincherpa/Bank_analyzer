@@ -11,6 +11,7 @@ import { CategoryManagement } from "./views/CategoryManagement";
 import { SankeyDiagram } from "./views/SankeyDiagram";
 import { DuplicateFinder } from "./views/DuplicateFinder";
 import { FixedCosts } from "./views/FixedCosts";
+import { Budgets } from "./views/Budgets";
 import "./App.css";
 
 const queryClient = new QueryClient();
@@ -36,6 +37,7 @@ function Nav() {
       <NavLink to="/sankey">Sankey-Diagramm</NavLink>
       <NavLink to="/trends">Kategorie-Trends</NavLink>
       <NavLink to="/fixed">Fixkosten</NavLink>
+      <NavLink to="/budgets">Budgets</NavLink>
       <NavLink to="/recurring">Wiederkehrend</NavLink>
       <NavLink to="/duplicates">Duplikate finden</NavLink>
       <NavLink to="/categories">Kategorien</NavLink>
@@ -77,6 +79,7 @@ function App() {
               <Route path="/sankey" element={<SankeyDiagram />} />
               <Route path="/recurring" element={<Recurring />} />
               <Route path="/fixed" element={<FixedCosts />} />
+              <Route path="/budgets" element={<Budgets />} />
               <Route path="/import" element={<Import />} />
               <Route path="/categories" element={<CategoryManagement />} />
               <Route path="/duplicates" element={<DuplicateFinder />} />

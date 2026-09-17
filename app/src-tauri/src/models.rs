@@ -74,3 +74,16 @@ pub struct MatchRule {
     pub amount_min_cents: Option<i64>,
     pub amount_max_cents: Option<i64>,
 }
+
+/// A monthly spending target for a category. `category_1 = None` means the
+/// budget applies to the whole `category_0` (all its sub-categories); a set
+/// `category_1` narrows it to that exact pair.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Budget {
+    pub id: i64,
+    pub category_0: String,
+    pub category_1: Option<String>,
+    pub monthly_cents: i64,
+    pub active: bool,
+}

@@ -77,3 +77,12 @@ CREATE TABLE IF NOT EXISTS match_rules (
     amount_max_cents    INTEGER,
     created_at          TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS budgets (
+    id              INTEGER PRIMARY KEY,
+    category_0      TEXT NOT NULL,
+    category_1      TEXT,
+    monthly_cents   INTEGER NOT NULL,
+    active          INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(category_0, category_1)
+);

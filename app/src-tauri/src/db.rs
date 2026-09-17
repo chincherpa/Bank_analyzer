@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Result, params};
-use crate::models::{CategoryRule, MatchRule};
+use crate::models::{Budget, CategoryRule, MatchRule};
 use crate::import::dedup::compute_hash;
 
 pub struct NewTransaction {
@@ -74,7 +74,10 @@ fn needs_migration(conn: &Connection) -> Result<bool> {
     let has_match_rules: bool = conn
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'match_rules'")?
         .exists([])?;
-    Ok(!has_note || dedup_hash_version.as_deref() != Some("2") || !has_match_rules)
+    let has_budgets: bool = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'budgets'")?
+        .exists([])?;
+    Ok(!has_note || dedup_hash_version.as_deref() != Some("2") || !has_match_rules || !has_budgets)
 }
 
 fn backup_database(path: &Path) -> Result<()> {
@@ -372,6 +375,45 @@ pub fn delete_match_rule(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Every budget, inactive ones included, for the management UI.
+pub fn load_budgets(conn: &Connection) -> Result<Vec<Budget>> {
+    let mut stmt = conn.prepare("SELECT id, category_0, category_1, monthly_cents, active FROM budgets ORDER BY id")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Budget {
+            id: row.get(0)?,
+            category_0: row.get(1)?,
+            category_1: row.get(2)?,
+            monthly_cents: row.get(3)?,
+            active: row.get::<_, i64>(4)? != 0,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Inserts (id <= 0) or updates a budget and returns its id.
+pub fn upsert_budget(conn: &Connection, budget: &Budget) -> Result<i64> {
+    let category_0 = budget.category_0.trim();
+    let category_1 = trim_opt(&budget.category_1);
+    if budget.id > 0 {
+        conn.execute(
+            "UPDATE budgets SET category_0 = ?1, category_1 = ?2, monthly_cents = ?3, active = ?4 WHERE id = ?5",
+            params![category_0, category_1, budget.monthly_cents, budget.active as i64, budget.id],
+        )?;
+        Ok(budget.id)
+    } else {
+        conn.execute(
+            "INSERT INTO budgets (category_0, category_1, monthly_cents, active) VALUES (?1, ?2, ?3, ?4)",
+            params![category_0, category_1, budget.monthly_cents, budget.active as i64],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+}
+
+pub fn delete_budget(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute("DELETE FROM budgets WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,5 +632,74 @@ mod tests {
         assert!(!needs_migration(&conn).unwrap());
         conn.execute("DROP TABLE match_rules", []).unwrap();
         assert!(needs_migration(&conn).unwrap());
+    }
+
+    #[test]
+    fn needs_migration_when_budgets_table_is_missing() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        assert!(!needs_migration(&conn).unwrap());
+        conn.execute("DROP TABLE budgets", []).unwrap();
+        assert!(needs_migration(&conn).unwrap());
+    }
+
+    fn sample_budget(category_0: &str, category_1: Option<&str>, monthly_cents: i64) -> Budget {
+        Budget {
+            id: 0,
+            category_0: category_0.into(),
+            category_1: category_1.map(str::to_string),
+            monthly_cents,
+            active: true,
+        }
+    }
+
+    #[test]
+    fn budget_roundtrip_insert_and_load() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let id = upsert_budget(&conn, &sample_budget("Lebenshaltung", Some("Lebensmittel"), 40000)).unwrap();
+        assert!(id > 0);
+
+        let budgets = load_budgets(&conn).unwrap();
+        assert_eq!(budgets.len(), 1);
+        assert_eq!(budgets[0].id, id);
+        assert_eq!(budgets[0].category_0, "Lebenshaltung");
+        assert_eq!(budgets[0].category_1.as_deref(), Some("Lebensmittel"));
+        assert_eq!(budgets[0].monthly_cents, 40000);
+        assert!(budgets[0].active);
+    }
+
+    #[test]
+    fn upsert_budget_updates_existing_id() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let id = upsert_budget(&conn, &sample_budget("Wohnen", None, 90000)).unwrap();
+        let mut changed = sample_budget("Wohnen", None, 95000);
+        changed.id = id;
+        changed.active = false;
+        upsert_budget(&conn, &changed).unwrap();
+
+        let budgets = load_budgets(&conn).unwrap();
+        assert_eq!(budgets.len(), 1);
+        assert_eq!(budgets[0].id, id);
+        assert_eq!(budgets[0].monthly_cents, 95000);
+        assert!(!budgets[0].active);
+    }
+
+    #[test]
+    fn load_budgets_includes_inactive() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let mut inactive = sample_budget("Freizeit", None, 5000);
+        inactive.active = false;
+        upsert_budget(&conn, &inactive).unwrap();
+        upsert_budget(&conn, &sample_budget("Wohnen", None, 90000)).unwrap();
+
+        let budgets = load_budgets(&conn).unwrap();
+        assert_eq!(budgets.len(), 2);
+    }
+
+    #[test]
+    fn delete_budget_removes_row() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let id = upsert_budget(&conn, &sample_budget("Wohnen", None, 90000)).unwrap();
+        delete_budget(&conn, id).unwrap();
+        assert!(load_budgets(&conn).unwrap().is_empty());
     }
 }

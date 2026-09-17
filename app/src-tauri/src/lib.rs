@@ -60,6 +60,9 @@ pub fn run() {
             commands::preview_match_rule,
             commands::apply_match_rule,
             commands::bulk_set_recipient,
+            commands::get_budgets,
+            commands::upsert_budget,
+            commands::delete_budget,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
