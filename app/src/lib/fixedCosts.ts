@@ -147,6 +147,17 @@ export function isInactive(lastBookingDay: string, intervalDays: number | null, 
   return dayNumber(today) - dayNumber(lastBookingDay) > 2 * intervalDays + INACTIVE_GRACE_DAYS;
 }
 
+/**
+ * True when a single interval plus the grace period passed without a
+ * booking — the payment is late but not yet counted as stopped
+ * (`isInactive` needs two missed intervals). Used to surface a "this bill
+ * hasn't come in yet" warning earlier than the inactive flag would.
+ */
+export function isOverdue(lastBookingDay: string, intervalDays: number | null, today: string): boolean {
+  if (intervalDays === null) return false;
+  return dayNumber(today) - dayNumber(lastBookingDay) > intervalDays + INACTIVE_GRACE_DAYS;
+}
+
 export interface FixedCostGroup {
   /** Cleaned recipient name, falling back to the raw one. */
   recipient: string;

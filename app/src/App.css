@@ -80,6 +80,18 @@ button:disabled { cursor: default; opacity: 0.6; }
 .fixed-warning-row a { color: #e6e8eb; text-decoration: none; }
 .fixed-warning-row a:hover { text-decoration: underline; }
 
+.insights-section { margin-bottom: 1.5rem; }
+.insight-row {
+  display: flex; flex-direction: column; gap: 0.15rem; cursor: pointer;
+  padding: 0.5rem 0.75rem; margin-top: 0.5rem; border-radius: 6px;
+  border-left: 4px solid #6b7280; background: #1a1c22;
+}
+.insight-row:hover { background: #21242c; }
+.insight-row-title { font-weight: 600; }
+.insight-row.insight-alert { border-left-color: #f04a4a; }
+.insight-row.insight-warn { border-left-color: #f6ad55; }
+.insight-row.insight-info { border-left-color: #5b8def; }
+
 .amount-negative { color: #f04a4a; font-weight: 600; }
 tr.row-income { background: rgba(57, 255, 20, 0.18); }
 tr.row-income:hover { background: rgba(57, 255, 20, 0.28); }

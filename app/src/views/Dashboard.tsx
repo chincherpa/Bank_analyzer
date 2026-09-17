@@ -1,16 +1,23 @@
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, Link } from "react-router-dom";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
-import { getDashboardStats, DashboardStats, getBudgets, getMonthlyCategoryTotals } from "../lib/api";
+import { getDashboardStats, DashboardStats, getBudgets, getMonthlyCategoryTotals, getTransactions } from "../lib/api";
 import { formatCents } from "../lib/format";
-import { useTimeframeStore, previousYearRange } from "../lib/timeframe";
+import { useTimeframeStore, previousYearRange, shiftMonths } from "../lib/timeframe";
 import { TimeframePicker } from "../components/TimeframePicker";
 import { delta, formatDelta, deltaColor, DeltaDirection } from "../lib/compare";
 import { budgetStatus } from "../lib/budgets";
+import { buildFixedCostGroups } from "../lib/fixedCosts";
+import { buildInsights, MAX_INSIGHTS } from "../lib/insights";
 import { BudgetProgressBar } from "./Budgets";
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+function daysAgoIso(days: number): string {
+  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
 }
 
 const COLORS = ["#5b8def", "#f6ad55", "#68d391", "#fc8181", "#b794f4", "#4fd1c5", "#f687b3", "#f6e05e"];
@@ -64,12 +71,72 @@ export function Dashboard() {
     .sort((a, b) => b.percent - a.percent)
     .slice(0, 3);
 
+  // Data for the "Hinweise" (insights) feed — independent of the timeframe
+  // picker, since anomalies compare against a fixed lookback from today.
+  const [showAllInsights, setShowAllInsights] = useState(false);
+  const monthly24From = shiftMonths({ fromDate: todayIso(), toDate: todayIso() }, -24).fromDate;
+  const { data: monthly24 } = useQuery({
+    queryKey: ["monthly-category-totals-insights", monthly24From],
+    queryFn: () => getMonthlyCategoryTotals({ fromDate: monthly24From, toDate: todayIso() }),
+  });
+  // Same query shape as views/Recurring.tsx's fixed-transactions fetch, so the
+  // two views share the react-query cache instead of double-fetching.
+  const { data: fixedTx } = useQuery({
+    queryKey: ["fixed-transactions"],
+    queryFn: () => getTransactions({ fromDate: "2000-01-01", toDate: "9999-12-31", isFixed: true }),
+  });
+  const recentFrom = daysAgoIso(30);
+  const { data: recentTx } = useQuery({
+    queryKey: ["recent-transactions", recentFrom],
+    queryFn: () => getTransactions({ fromDate: recentFrom, toDate: todayIso() }),
+  });
+  const fixedGroups = useMemo(() => buildFixedCostGroups(fixedTx ?? [], todayIso()), [fixedTx]);
+  const insightBudgets = useMemo(
+    () => budgetStatus(budgets ?? [], monthly24 ?? [], monthRange(todayIso().slice(0, 7)), todayIso()),
+    [budgets, monthly24]
+  );
+  const insights = useMemo(
+    () =>
+      buildInsights({
+        monthly: monthly24 ?? [],
+        fixedGroups,
+        recentTx: recentTx ?? [],
+        budgets: insightBudgets,
+        today: todayIso(),
+      }),
+    [monthly24, fixedGroups, recentTx, insightBudgets]
+  );
+  const visibleInsights = showAllInsights ? insights : insights.slice(0, MAX_INSIGHTS);
+
   if (isLoading) return <div>Lade...</div>;
   if (error) return <div>Fehler: {String(error)}</div>;
   if (!data) return null;
 
   return (
     <div>
+      {insights.length > 0 && (
+        <div className="insights-section">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <h3>Hinweise</h3>
+            {insights.length > MAX_INSIGHTS && (
+              <button className="link-button" onClick={() => setShowAllInsights((v) => !v)}>
+                {showAllInsights ? "weniger anzeigen" : "alle anzeigen"}
+              </button>
+            )}
+          </div>
+          {visibleInsights.map((insight, i) => (
+            <div
+              key={`${insight.kind}-${insight.link}-${i}`}
+              className={`insight-row insight-${insight.severity}`}
+              onClick={() => navigate(insight.link)}
+            >
+              <div className="insight-row-title">{insight.title}</div>
+              <div className="insight-row-detail hint">{insight.detail}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
       <TimeframePicker />
       <div className="stat-tiles">
         <div className="stat-tile">

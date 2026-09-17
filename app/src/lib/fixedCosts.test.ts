@@ -5,6 +5,7 @@ import {
   detectInterval,
   detectPriceChange,
   isInactive,
+  isOverdue,
   monthlyEquivalentCents,
   monthlyTotals,
   totalMonthlyCents,
@@ -153,6 +154,25 @@ describe("isInactive", () => {
 
   test("never flags a payment with an unknown interval", () => {
     expect(isInactive("2020-01-01", null, "2025-04-01")).toBe(false);
+  });
+});
+
+describe("isOverdue", () => {
+  // Monthly payment (interval 30) + 15 day grace: threshold is 45 days.
+  test("does not flag a payment exactly at the threshold", () => {
+    expect(isOverdue("2025-01-01", 30, "2025-02-15")).toBe(false);
+  });
+
+  test("flags a payment one day past the threshold", () => {
+    expect(isOverdue("2025-01-01", 30, "2025-02-16")).toBe(true);
+  });
+
+  test("does not flag a payment booked within its interval", () => {
+    expect(isOverdue("2025-03-10", 30, "2025-04-01")).toBe(false);
+  });
+
+  test("never flags a payment with an unknown interval", () => {
+    expect(isOverdue("2020-01-01", null, "2025-04-01")).toBe(false);
   });
 });
 
