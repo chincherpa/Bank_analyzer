@@ -391,6 +391,17 @@ function TransactionsTable() {
                     <Link to={`/recipient/${encodeURIComponent(t.recipientClean ?? t.recipientRaw)}`} style={{ color: "inherit" }}>
                       {t.recipientClean ?? t.recipientRaw}
                     </Link>
+                    <button
+                      type="button"
+                      className="link-button recipient-filter-flag"
+                      title="Nach diesem Empfänger filtern"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSearch(t.recipientClean ?? t.recipientRaw);
+                      }}
+                    >
+                      {" "}🔍
+                    </button>
                   </td>
                   <td>
                     {t.purpose}
