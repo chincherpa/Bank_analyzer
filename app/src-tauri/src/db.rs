@@ -80,15 +80,17 @@ fn needs_migration(conn: &Connection) -> Result<bool> {
     Ok(!has_note || dedup_hash_version.as_deref() != Some("2") || !has_match_rules || !has_budgets)
 }
 
-fn backup_database(path: &Path) -> Result<()> {
+pub fn backup_database(path: &Path) -> Result<std::path::PathBuf> {
+    // WAL checkpoint to ensure consistency before copying
+    let conn = Connection::open(path)?;
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    drop(conn);
+
     let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S");
-    let backup_path = path.with_file_name(format!(
-        "{}.backup-{}",
-        path.file_name().and_then(|name| name.to_str()).unwrap_or("bank_analyzer.sqlite"),
-        timestamp
-    ));
-    std::fs::copy(path, backup_path).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-    Ok(())
+    let base_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("bank_analyzer.sqlite");
+    let backup_path = path.with_file_name(format!("{}.backup-{}", base_name, timestamp));
+    std::fs::copy(path, &backup_path).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    Ok(backup_path)
 }
 
 fn migrate_dedup_hashes(conn: &Connection) -> Result<()> {

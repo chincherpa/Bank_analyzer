@@ -13,6 +13,7 @@ pub struct AppState {
     /// a future command that calls `unchecked_transaction()` without holding the lock
     /// (or that acquires the lock twice) would break this invariant.
     pub db: Mutex<rusqlite::Connection>,
+    pub db_path: std::path::PathBuf,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -34,7 +35,10 @@ pub fn run() {
                 }
             }
             let conn = db::open(&db_path).expect("failed to open database");
-            app.manage(AppState { db: Mutex::new(conn) });
+            app.manage(AppState {
+                db: Mutex::new(conn),
+                db_path: db_path.to_path_buf(),
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -68,6 +72,8 @@ pub fn run() {
             commands::set_balance_anchor,
             commands::get_daily_totals,
             commands::get_review_count,
+            commands::create_backup,
+            commands::list_backups,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

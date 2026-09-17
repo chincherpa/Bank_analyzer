@@ -285,3 +285,13 @@ export const getDailyTotals = (filter: { fromDate?: string; toDate?: string }) =
   invoke<DailyTotal[]>("get_daily_totals", { filter });
 
 export const getReviewCount = () => invoke<number>("get_review_count");
+
+export interface BackupInfo {
+  path: string;
+  createdAt: string;
+  bytes: number;
+}
+
+export const createBackup = () => invoke<string>("create_backup");
+
+export const listBackups = () => invoke<BackupInfo[]>("list_backups");

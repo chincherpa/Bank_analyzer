@@ -1006,6 +1006,57 @@ pub fn get_review_count(state: State<AppState>) -> Result<i64, String> {
     Ok(count)
 }
 
+#[derive(Debug, Serialize)]
+pub struct BackupInfo {
+    pub path: String,
+    pub created_at: String,
+    pub bytes: u64,
+}
+
+#[tauri::command]
+pub fn create_backup(state: State<AppState>) -> Result<String, String> {
+    let db_path = state.db_path.clone();
+    let backup_path = db::backup_database(&db_path).map_err(|e| e.to_string())?;
+    Ok(backup_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn list_backups(state: State<AppState>) -> Result<Vec<BackupInfo>, String> {
+    let db_dir = state.db_path.parent().ok_or("No parent directory")?;
+    let db_name = state.db_path.file_name().ok_or("No file name")?;
+    let pattern = format!(
+        "{}*.backup-*",
+        db_name.to_string_lossy()
+    );
+
+    let mut backups = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(db_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Some(name) = path.file_name() {
+                let name_str = name.to_string_lossy();
+                if name_str.starts_with(&db_name.to_string_lossy().to_string()) && name_str.contains(".backup-") {
+                    if let Ok(metadata) = std::fs::metadata(&path) {
+                        if let Ok(modified) = metadata.modified() {
+                            if let Ok(duration) = modified.elapsed() {
+                                let created = std::time::SystemTime::now() - duration;
+                                let datetime: chrono::DateTime<chrono::Utc> = created.into();
+                                backups.push(BackupInfo {
+                                    path: path.to_string_lossy().to_string(),
+                                    created_at: datetime.format("%Y-%m-%d %H:%M:%S").to_string(),
+                                    bytes: metadata.len(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    backups.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(backups)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
