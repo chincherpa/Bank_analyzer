@@ -150,3 +150,22 @@ tr.row-income:hover { background: rgba(57, 255, 20, 0.28); }
 
 .order-match-flag { color: #e0a030; font-weight: 700; }
 .order-match-flag:hover { color: #f5c04c; text-decoration: none; }
+
+/* Match-rule editor */
+.match-rule-editor { width: 720px; }
+.form-grid { display: flex; flex-direction: column; gap: 0.75rem; }
+.form-grid label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: #a8adb8; }
+.form-grid label.checkbox-row, .checkbox-row { flex-direction: row; align-items: center; gap: 0.5rem; color: #e6e8eb; }
+.form-grid input[type="text"], .form-grid input:not([type]), .form-grid input[type="number"] { width: 100%; box-sizing: border-box; }
+.form-grid fieldset { border: 1px solid #2a2d34; border-radius: 8px; padding: 0.75rem 1rem; display: flex; flex-direction: column; gap: 0.6rem; }
+.form-grid legend { color: #a8adb8; font-size: 0.85rem; padding: 0 0.4rem; }
+.form-row { display: flex; gap: 1rem; }
+.form-row > label { flex: 1; }
+.form-actions { display: flex; gap: 0.5rem; margin-top: 1rem; }
+.form-error { color: #fc8181; }
+.match-preview { margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid #2a2d34; }
+.match-preview table td, .match-preview table th { font-size: 0.8rem; padding: 0.3rem 0.4rem; }
+.truncate { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.inline-select { padding: 0.1rem 0.3rem; font-size: 0.8rem; margin-left: 0.25rem; }
+.price-history { background: #16181d; font-size: 0.85rem; padding-left: 2rem; }

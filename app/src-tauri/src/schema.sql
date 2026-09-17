@@ -62,3 +62,18 @@ CREATE TABLE IF NOT EXISTS app_metadata (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS match_rules (
+    id                  INTEGER PRIMARY KEY,
+    name                TEXT NOT NULL,
+    priority            INTEGER NOT NULL DEFAULT 100,
+    active              INTEGER NOT NULL DEFAULT 1,
+    recipient_clean     TEXT NOT NULL,
+    recipient_contains  TEXT,
+    purpose_contains    TEXT,
+    iban_equals         TEXT,
+    booking_type_equals TEXT,
+    amount_min_cents    INTEGER,
+    amount_max_cents    INTEGER,
+    created_at          TEXT NOT NULL
+);

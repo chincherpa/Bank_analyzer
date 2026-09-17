@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use crate::models::CategoryRule;
+use crate::import::match_rule::{first_match, TxFields};
+use crate::models::{CategoryRule, MatchRule};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CategorizationResult {
@@ -16,13 +17,45 @@ fn normalize(s: &str) -> String {
     s.trim().to_lowercase()
 }
 
+fn from_rule(clean: &str, r: &CategoryRule, source: &str) -> CategorizationResult {
+    CategorizationResult {
+        recipient_clean: Some(clean.to_string()),
+        category_0: Some(r.category_0.clone()),
+        category_1: r.category_1.clone(),
+        category_2: r.category_2.clone(),
+        is_fixed: r.is_fixed,
+        flow_type: r.flow_type.clone(),
+        source: Some(source.to_string()),
+    }
+}
+
+/// Resolution order: match rules (first hit by priority) → exact alias →
+/// fuzzy alias → fuzzy rule name → unknown. Match rules come first because
+/// they exist to override generic raw recipients such as "Kartenzahlung/-en".
 pub fn categorize(
-    raw_recipient: &str,
+    tx: &TxFields,
+    match_rules: &[MatchRule],
     aliases: &HashMap<String, String>,
     rules: &HashMap<String, CategoryRule>,
     fuzzy_threshold: f64,
 ) -> CategorizationResult {
-    let key = normalize(raw_recipient);
+    if let Some(hit) = first_match(match_rules, tx) {
+        let clean = hit.recipient_clean.trim();
+        if let Some(r) = rules.get(clean) {
+            return from_rule(clean, r, "match_rule");
+        }
+        return CategorizationResult {
+            recipient_clean: Some(clean.to_string()),
+            category_0: None,
+            category_1: None,
+            category_2: None,
+            is_fixed: false,
+            flow_type: None,
+            source: Some("match_rule".to_string()),
+        };
+    }
+
+    let key = normalize(tx.recipient_raw);
 
     if let Some(clean) = aliases.get(&key) {
         if let Some(r) = rules.get(clean) {
@@ -112,6 +145,10 @@ pub fn categorize(
 mod tests {
     use super::*;
 
+    fn fields(recipient_raw: &str) -> TxFields<'_> {
+        TxFields { recipient_raw, purpose: "", iban: None, booking_type: None, amount_cents: -100 }
+    }
+
     fn rule(name: &str) -> CategoryRule {
         CategoryRule {
             id: 1,
@@ -131,7 +168,7 @@ mod tests {
         let mut rules = HashMap::new();
         rules.insert("Aldi".to_string(), rule("Aldi"));
 
-        let result = categorize("ALDI GMBH + CO. KG//Stuttgart/DE", &aliases, &rules, 0.85);
+        let result = categorize(&fields("ALDI GMBH + CO. KG//Stuttgart/DE"), &[], &aliases, &rules, 0.85);
         assert_eq!(result.recipient_clean.as_deref(), Some("Aldi"));
         assert_eq!(result.category_0.as_deref(), Some("Lebenshaltung"));
         assert_eq!(result.source.as_deref(), Some("rule"));
@@ -143,7 +180,7 @@ mod tests {
         aliases.insert("some raw string".to_string(), "Unregelt".to_string());
         let rules = HashMap::new();
 
-        let result = categorize("Some Raw String", &aliases, &rules, 0.85);
+        let result = categorize(&fields("Some Raw String"), &[], &aliases, &rules, 0.85);
         assert_eq!(result.recipient_clean.as_deref(), Some("Unregelt"));
         assert_eq!(result.category_0, None);
         assert_eq!(result.source, None);
@@ -163,7 +200,7 @@ mod tests {
 
         // Slightly different real-world variant of the aliased raw string (extra
         // branch suffix) — close enough to fuzzy-match the alias pattern above.
-        let result = categorize("ALDI GMBH + CO. KG//Stuttgart/DE Filiale 2", &aliases, &rules, 0.85);
+        let result = categorize(&fields("ALDI GMBH + CO. KG//Stuttgart/DE Filiale 2"), &[], &aliases, &rules, 0.85);
         assert_eq!(result.recipient_clean.as_deref(), Some("Aldi"));
         assert_eq!(result.category_0.as_deref(), Some("Lebenshaltung"));
         assert_eq!(result.source.as_deref(), Some("fuzzy"));
@@ -177,9 +214,56 @@ mod tests {
         let mut rules = HashMap::new();
         rules.insert("Aldi".to_string(), rule("Aldi"));
 
-        let result = categorize("Aldy", &aliases, &rules, 0.85);
+        let result = categorize(&fields("Aldy"), &[], &aliases, &rules, 0.85);
         assert_eq!(result.recipient_clean.as_deref(), Some("Aldi"));
         assert_eq!(result.source.as_deref(), Some("fuzzy"));
+    }
+
+    fn card_payment<'a>(purpose: &'a str) -> TxFields<'a> {
+        TxFields { recipient_raw: "Kartenzahlung/-en", purpose, iban: None, booking_type: Some("Kartenzahlung"), amount_cents: -1500 }
+    }
+
+    fn purpose_rule(id: i64, needle: &str, target: &str) -> MatchRule {
+        MatchRule {
+            id,
+            name: target.into(),
+            priority: 100,
+            active: true,
+            recipient_clean: target.into(),
+            recipient_contains: Some("Kartenzahlung".into()),
+            purpose_contains: Some(needle.into()),
+            iban_equals: None,
+            booking_type_equals: None,
+            amount_min_cents: None,
+            amount_max_cents: None,
+        }
+    }
+
+    #[test]
+    fn match_rules_split_generic_card_payments_by_purpose() {
+        // Regression for the review finding: two card payments share the raw
+        // recipient "Kartenzahlung/-en" but are different merchants.
+        let mut aliases = HashMap::new();
+        aliases.insert("kartenzahlung/-en".to_string(), "Kartenzahlung".to_string());
+        let mut rules = HashMap::new();
+        rules.insert("Rewe".to_string(), rule("Rewe"));
+        let match_rules = vec![purpose_rule(1, "REWE", "Rewe"), purpose_rule(2, "SHELL", "Shell")];
+
+        let rewe = categorize(&card_payment("EC 123 REWE SAGT DANKE"), &match_rules, &aliases, &rules, 0.85);
+        assert_eq!(rewe.recipient_clean.as_deref(), Some("Rewe"));
+        assert_eq!(rewe.category_0.as_deref(), Some("Lebenshaltung"));
+        assert_eq!(rewe.source.as_deref(), Some("match_rule"));
+
+        // Rule target without a category_rule: recipient is set, category stays open.
+        let shell = categorize(&card_payment("EC 456 SHELL TANKSTELLE"), &match_rules, &aliases, &rules, 0.85);
+        assert_eq!(shell.recipient_clean.as_deref(), Some("Shell"));
+        assert_eq!(shell.category_0, None);
+        assert_eq!(shell.source.as_deref(), Some("match_rule"));
+
+        // No rule hit: falls back to the alias as before.
+        let other = categorize(&card_payment("EC 789 DM DROGERIE"), &match_rules, &aliases, &rules, 0.85);
+        assert_eq!(other.recipient_clean.as_deref(), Some("Kartenzahlung"));
+        assert_eq!(other.source, None);
     }
 
     #[test]
@@ -188,7 +272,7 @@ mod tests {
         let mut rules = HashMap::new();
         rules.insert("Aldi".to_string(), rule("Aldi"));
 
-        let result = categorize("Completely Unknown Recipient Xyz", &aliases, &rules, 0.85);
+        let result = categorize(&fields("Completely Unknown Recipient Xyz"), &[], &aliases, &rules, 0.85);
         assert_eq!(result.recipient_clean, None);
         assert_eq!(result.source, None);
     }

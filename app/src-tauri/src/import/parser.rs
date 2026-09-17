@@ -21,6 +21,19 @@ pub struct ParsedRow {
     pub dedup_hash: String,
 }
 
+impl ParsedRow {
+    /// The fields match rules can inspect.
+    pub fn match_fields(&self) -> crate::import::match_rule::TxFields<'_> {
+        crate::import::match_rule::TxFields {
+            recipient_raw: &self.recipient_raw,
+            purpose: &self.purpose,
+            iban: self.recipient_iban.as_deref(),
+            booking_type: self.booking_type.as_deref(),
+            amount_cents: self.amount_cents,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ParseOutcome {
     pub rows: Vec<ParsedRow>,

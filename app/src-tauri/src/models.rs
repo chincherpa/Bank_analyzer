@@ -56,3 +56,21 @@ pub struct ImportBatch {
     pub needs_review_count: i64,
     pub skipped_count: i64,
 }
+
+/// A rule that assigns `recipient_clean` from raw booking fields. All set
+/// conditions must hold (AND); an unset condition is ignored.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchRule {
+    pub id: i64,
+    pub name: String,
+    pub priority: i64,
+    pub active: bool,
+    pub recipient_clean: String,
+    pub recipient_contains: Option<String>,
+    pub purpose_contains: Option<String>,
+    pub iban_equals: Option<String>,
+    pub booking_type_equals: Option<String>,
+    pub amount_min_cents: Option<i64>,
+    pub amount_max_cents: Option<i64>,
+}

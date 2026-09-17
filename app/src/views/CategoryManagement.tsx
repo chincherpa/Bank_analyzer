@@ -1,8 +1,26 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getCategoryRules, upsertCategoryRule, deleteCategoryRule, getRecipientTransactionCounts, CategoryRule } from "../lib/api";
+import { MatchRules } from "./MatchRules";
+
+type CategoryTab = "rules" | "match";
 
 export function CategoryManagement() {
+  const [tab, setTab] = useState<CategoryTab>("rules");
+
+  return (
+    <div>
+      <h2>Kategorie-Verwaltung</h2>
+      <div className="sub-tab-nav">
+        <button className={tab === "rules" ? "sub-tab-active" : undefined} onClick={() => setTab("rules")}>Kategorien</button>
+        <button className={tab === "match" ? "sub-tab-active" : undefined} onClick={() => setTab("match")}>Match-Regeln</button>
+      </div>
+      {tab === "rules" ? <CategoryRulesTable /> : <MatchRules />}
+    </div>
+  );
+}
+
+function CategoryRulesTable() {
   const { data } = useQuery({ queryKey: ["category-rules"], queryFn: getCategoryRules });
   const { data: counts } = useQuery({ queryKey: ["recipient-counts"], queryFn: getRecipientTransactionCounts });
   const [editing, setEditing] = useState<CategoryRule | null>(null);
@@ -39,7 +57,6 @@ export function CategoryManagement() {
 
   return (
     <div>
-      <h2>Kategorie-Verwaltung</h2>
       <table>
         <thead>
           <tr><th>Empfänger</th><th>Kat. 0</th><th>Kat. 1</th><th>Kat. 2</th><th>Fix</th><th></th></tr>

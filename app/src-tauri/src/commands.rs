@@ -54,6 +54,7 @@ pub fn import_csv_file(state: State<AppState>, path: String) -> Result<ImportSum
 
     let aliases = db::load_aliases(&conn).map_err(|e| e.to_string())?;
     let rules = db::load_rules(&conn).map_err(|e| e.to_string())?;
+    let match_rules = db::load_match_rules(&conn).map_err(|e| e.to_string())?;
 
     let filename = std::path::Path::new(&path)
         .file_name()
@@ -68,7 +69,7 @@ pub fn import_csv_file(state: State<AppState>, path: String) -> Result<ImportSum
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
     for row in &outcome.rows {
-        let cat = import::matcher::categorize(&row.recipient_raw, &aliases, &rules, 0.85);
+        let cat = import::matcher::categorize(&row.match_fields(), &match_rules, &aliases, &rules, 0.85);
         let direction = if row.amount_cents >= 0 { "Einnahme" } else { "Ausgabe" }.to_string();
         let new_tx = db::NewTransaction {
             account_number: row.account_number.clone(),
@@ -102,7 +103,7 @@ pub fn import_csv_file(state: State<AppState>, path: String) -> Result<ImportSum
         match db::insert_transaction(&tx, &new_tx).map_err(|e| e.to_string())? {
             Some(_) => {
                 new_count += 1;
-                if cat.source.as_deref() != Some("rule") {
+                if !matches!(cat.source.as_deref(), Some("rule") | Some("match_rule")) {
                     needs_review_count += 1;
                 }
             }
@@ -167,6 +168,7 @@ pub fn preview_csv_import(state: State<AppState>, path: String) -> Result<Vec<Pr
 
     let aliases = db::load_aliases(&conn).map_err(|e| e.to_string())?;
     let rules = db::load_rules(&conn).map_err(|e| e.to_string())?;
+    let match_rules = db::load_match_rules(&conn).map_err(|e| e.to_string())?;
     let mut seen_hashes = db::load_dedup_hashes(&conn).map_err(|e| e.to_string())?;
 
     let mut preview = Vec::new();
@@ -174,7 +176,7 @@ pub fn preview_csv_import(state: State<AppState>, path: String) -> Result<Vec<Pr
         if !seen_hashes.insert(row.dedup_hash.clone()) {
             continue;
         }
-        let cat = import::matcher::categorize(&row.recipient_raw, &aliases, &rules, 0.85);
+        let cat = import::matcher::categorize(&row.match_fields(), &match_rules, &aliases, &rules, 0.85);
         preview.push(PreviewRow {
             booking_day: row.booking_day.clone(),
             amount_cents: row.amount_cents,
@@ -593,6 +595,179 @@ pub fn delete_transaction(state: State<AppState>, id: i64) -> Result<(), String>
     Ok(())
 }
 
+// ---- Match rules -----------------------------------------------------------
+
+#[tauri::command]
+pub fn list_match_rules(state: State<AppState>) -> Result<Vec<crate::models::MatchRule>, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    db::load_all_match_rules(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn upsert_match_rule(state: State<AppState>, rule: crate::models::MatchRule) -> Result<i64, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    db::upsert_match_rule(&conn, &rule).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_match_rule(state: State<AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    db::delete_match_rule(&conn, id).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchPreview {
+    /// Rows whose recipient_clean would change.
+    pub affected_count: i64,
+    /// Of those, rows a user set by hand.
+    pub manual_count: i64,
+    pub sample: Vec<crate::models::Transaction>,
+}
+
+const PREVIEW_SAMPLE_SIZE: usize = 20;
+
+/// Ids of stored transactions the rule matches and would actually change,
+/// split into (all, manual-only). Newest booking first.
+fn matching_transaction_ids(conn: &rusqlite::Connection, rule: &crate::models::MatchRule) -> Result<(Vec<i64>, Vec<i64>), String> {
+    let target = rule.recipient_clean.trim();
+    let mut stmt = conn.prepare(
+        "SELECT id, recipient_raw, purpose, recipient_iban, booking_type, amount_cents, recipient_clean, category_source
+         FROM transactions ORDER BY booking_day DESC, id DESC"
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, Option<String>>(6)?,
+            row.get::<_, Option<String>>(7)?,
+        ))
+    }).map_err(|e| e.to_string())?;
+
+    let mut all = Vec::new();
+    let mut manual = Vec::new();
+    for row in rows {
+        let (id, recipient_raw, purpose, iban, booking_type, amount_cents, recipient_clean, source) = row.map_err(|e| e.to_string())?;
+        if recipient_clean.as_deref() == Some(target) {
+            continue;
+        }
+        let fields = import::match_rule::TxFields {
+            recipient_raw: &recipient_raw,
+            purpose: &purpose,
+            iban: iban.as_deref(),
+            booking_type: booking_type.as_deref(),
+            amount_cents,
+        };
+        if !rule.matches(&fields) {
+            continue;
+        }
+        all.push(id);
+        if source.as_deref() == Some("manual") {
+            manual.push(id);
+        }
+    }
+    Ok((all, manual))
+}
+
+fn load_transactions_by_ids(conn: &rusqlite::Connection, ids: &[i64]) -> Result<Vec<crate::models::Transaction>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; ids.len()].join(",");
+    let sql = format!("{TRANSACTION_SELECT} WHERE t.id IN ({placeholders}) ORDER BY t.booking_day DESC, t.id DESC");
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(ids.iter()), row_to_transaction)
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn preview_match_rule(state: State<AppState>, rule: crate::models::MatchRule) -> Result<MatchPreview, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    preview_match_rule_impl(&conn, &rule)
+}
+
+fn preview_match_rule_impl(conn: &rusqlite::Connection, rule: &crate::models::MatchRule) -> Result<MatchPreview, String> {
+    let (all, manual) = matching_transaction_ids(conn, rule)?;
+    let sample_ids: Vec<i64> = all.iter().take(PREVIEW_SAMPLE_SIZE).copied().collect();
+    Ok(MatchPreview {
+        affected_count: all.len() as i64,
+        manual_count: manual.len() as i64,
+        sample: load_transactions_by_ids(conn, &sample_ids)?,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyMatchRuleInput {
+    pub id: i64,
+    pub override_manual: bool,
+}
+
+#[tauri::command]
+pub fn apply_match_rule(state: State<AppState>, input: ApplyMatchRuleInput) -> Result<i64, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    apply_match_rule_impl(&conn, input.id, input.override_manual)
+}
+
+fn set_recipient_for_ids(conn: &rusqlite::Connection, ids: &[i64], recipient_clean: &str, source: &str) -> Result<i64, String> {
+    // Callers hold the AppState mutex for the whole call, which is what makes
+    // unchecked_transaction safe here — see AppState docs.
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut changed = 0i64;
+    {
+        let mut stmt = tx
+            .prepare("UPDATE transactions SET recipient_clean = ?1, category_source = ?2 WHERE id = ?3")
+            .map_err(|e| e.to_string())?;
+        for id in ids {
+            changed += stmt.execute(rusqlite::params![recipient_clean, source, id]).map_err(|e| e.to_string())? as i64;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(changed)
+}
+
+fn apply_match_rule_impl(conn: &rusqlite::Connection, id: i64, override_manual: bool) -> Result<i64, String> {
+    let rule = db::load_match_rules(conn)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| "Regel nicht gefunden oder inaktiv".to_string())?;
+    let (all, manual) = matching_transaction_ids(conn, &rule)?;
+    let ids: Vec<i64> = if override_manual {
+        all
+    } else {
+        all.into_iter().filter(|id| !manual.contains(id)).collect()
+    };
+    set_recipient_for_ids(conn, &ids, rule.recipient_clean.trim(), "match_rule")
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkSetRecipientInput {
+    pub transaction_ids: Vec<i64>,
+    pub recipient_clean: String,
+}
+
+#[tauri::command]
+pub fn bulk_set_recipient(state: State<AppState>, input: BulkSetRecipientInput) -> Result<i64, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    bulk_set_recipient_impl(&conn, &input.transaction_ids, &input.recipient_clean)
+}
+
+fn bulk_set_recipient_impl(conn: &rusqlite::Connection, ids: &[i64], recipient_clean: &str) -> Result<i64, String> {
+    let recipient_clean = recipient_clean.trim();
+    if recipient_clean.is_empty() {
+        return Err("Empfaenger darf nicht leer sein".to_string());
+    }
+    set_recipient_for_ids(conn, ids, recipient_clean, "manual")
+}
+
 #[tauri::command]
 pub fn list_import_batches(state: State<AppState>) -> Result<Vec<crate::models::ImportBatch>, String> {
     let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -667,5 +842,96 @@ mod tests {
         let tx2 = txs.iter().find(|t| t.id == id2).unwrap();
         assert_eq!(tx1.recipient_clean.as_deref(), Some("Karlshoehe"));
         assert_eq!(tx2.recipient_clean, None);
+    }
+
+    fn card_tx(hash: &str, purpose: &str, recipient_clean: Option<&str>, source: Option<&str>) -> db::NewTransaction {
+        let mut tx = sample_tx(hash);
+        tx.recipient_raw = "Kartenzahlung/-en".into();
+        tx.purpose = purpose.into();
+        tx.recipient_clean = recipient_clean.map(str::to_string);
+        tx.category_source = source.map(str::to_string);
+        tx
+    }
+
+    fn rewe_rule() -> crate::models::MatchRule {
+        crate::models::MatchRule {
+            id: 0,
+            name: "Rewe".into(),
+            priority: 100,
+            active: true,
+            recipient_clean: "Rewe".into(),
+            recipient_contains: Some("Kartenzahlung".into()),
+            purpose_contains: Some("REWE".into()),
+            iban_equals: None,
+            booking_type_equals: None,
+            amount_min_cents: None,
+            amount_max_cents: None,
+        }
+    }
+
+    #[test]
+    fn preview_match_rule_counts_only_rows_that_would_change() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        db::insert_transaction(&conn, &card_tx("h1", "EC REWE 1", None, None)).unwrap();
+        db::insert_transaction(&conn, &card_tx("h2", "EC REWE 2", Some("Rewe"), Some("match_rule"))).unwrap();
+        db::insert_transaction(&conn, &card_tx("h3", "EC REWE 3", Some("Sonstiges"), Some("manual"))).unwrap();
+        db::insert_transaction(&conn, &card_tx("h4", "EC SHELL", None, None)).unwrap();
+
+        let preview = preview_match_rule_impl(&conn, &rewe_rule()).unwrap();
+        assert_eq!(preview.affected_count, 2, "h1 (new) + h3 (manual); h2 already Rewe, h4 no hit");
+        assert_eq!(preview.manual_count, 1);
+        let sample_purposes: Vec<&str> = preview.sample.iter().map(|t| t.purpose.as_str()).collect();
+        assert!(sample_purposes.contains(&"EC REWE 1"));
+        assert!(sample_purposes.contains(&"EC REWE 3"));
+    }
+
+    #[test]
+    fn apply_match_rule_keeps_manual_rows_unless_overridden() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        let id_new = db::insert_transaction(&conn, &card_tx("h1", "EC REWE 1", None, None)).unwrap().unwrap();
+        let id_manual = db::insert_transaction(&conn, &card_tx("h3", "EC REWE 3", Some("Sonstiges"), Some("manual"))).unwrap().unwrap();
+        let rule_id = db::upsert_match_rule(&conn, &rewe_rule()).unwrap();
+
+        let changed = apply_match_rule_impl(&conn, rule_id, false).unwrap();
+        assert_eq!(changed, 1);
+        let txs = get_transactions_impl(&conn, &TransactionFilter::default()).unwrap();
+        let by_id = |id: i64| txs.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(by_id(id_new).recipient_clean.as_deref(), Some("Rewe"));
+        assert_eq!(by_id(id_new).category_source.as_deref(), Some("match_rule"));
+        assert_eq!(by_id(id_manual).recipient_clean.as_deref(), Some("Sonstiges"));
+
+        let changed = apply_match_rule_impl(&conn, rule_id, true).unwrap();
+        assert_eq!(changed, 1);
+        let txs = get_transactions_impl(&conn, &TransactionFilter::default()).unwrap();
+        let manual = txs.iter().find(|t| t.id == id_manual).unwrap();
+        assert_eq!(manual.recipient_clean.as_deref(), Some("Rewe"));
+    }
+
+    #[test]
+    fn apply_match_rule_rejects_unknown_or_inactive_rule() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        assert!(apply_match_rule_impl(&conn, 999, false).is_err());
+        let mut inactive = rewe_rule();
+        inactive.active = false;
+        let id = db::upsert_match_rule(&conn, &inactive).unwrap();
+        assert!(apply_match_rule_impl(&conn, id, false).is_err());
+    }
+
+    #[test]
+    fn bulk_set_recipient_marks_rows_manual() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        let a = db::insert_transaction(&conn, &card_tx("h1", "x", None, None)).unwrap().unwrap();
+        let b = db::insert_transaction(&conn, &card_tx("h2", "y", None, None)).unwrap().unwrap();
+        let untouched = db::insert_transaction(&conn, &card_tx("h3", "z", None, None)).unwrap().unwrap();
+
+        let changed = bulk_set_recipient_impl(&conn, &[a, b], "  Tanken ").unwrap();
+        assert_eq!(changed, 2);
+        let txs = get_transactions_impl(&conn, &TransactionFilter::default()).unwrap();
+        let by_id = |id: i64| txs.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(by_id(a).recipient_clean.as_deref(), Some("Tanken"));
+        assert_eq!(by_id(a).category_source.as_deref(), Some("manual"));
+        assert_eq!(by_id(b).recipient_clean.as_deref(), Some("Tanken"));
+        assert_eq!(by_id(untouched).recipient_clean, None);
+        assert!(bulk_set_recipient_impl(&conn, &[a], " ").is_err());
     }
 }

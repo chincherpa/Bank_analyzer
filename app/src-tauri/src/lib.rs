@@ -53,6 +53,12 @@ pub fn run() {
             commands::list_import_batches,
             commands::find_duplicate_groups,
             commands::delete_transaction,
+            commands::list_match_rules,
+            commands::upsert_match_rule,
+            commands::delete_match_rule,
+            commands::preview_match_rule,
+            commands::apply_match_rule,
+            commands::bulk_set_recipient,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
