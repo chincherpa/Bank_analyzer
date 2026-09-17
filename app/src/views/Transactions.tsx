@@ -86,9 +86,16 @@ function NoteCell({ tx }: { tx: Transaction }) {
   );
 }
 
+/** Parses a `?min=`/`?max=` euro value into cents; `null` when absent or malformed. */
+function paramToCents(value: string | null): number | null {
+  if (!value) return null;
+  const parsed = parseFloat(value);
+  return Number.isFinite(parsed) ? Math.round(parsed * 100) : null;
+}
+
 function TransactionsTable() {
-  const { fromDate, toDate } = useTimeframeStore();
-  const [searchParams] = useSearchParams();
+  const { fromDate, toDate, setCustomRange } = useTimeframeStore();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [search, setSearch] = useState(() => searchParams.get("recipient") ?? "");
   const [noteSearch, setNoteSearch] = useState("");
   const [purposeSearch, setPurposeSearch] = useState("");
@@ -114,14 +121,25 @@ function TransactionsTable() {
       }),
   });
 
-  const minParam = searchParams.get("min");
-  const maxParam = searchParams.get("max");
-  const minCents = minParam ? Math.ceil(parseFloat(minParam) * 100) : null;
-  const maxCents = maxParam ? Math.floor(parseFloat(maxParam) * 100) : null;
+  const minCents = paramToCents(searchParams.get("min"));
+  const maxCents = paramToCents(searchParams.get("max"));
+  const fromParam = searchParams.get("from");
+  const toParam = searchParams.get("to");
   const [amountRange, setAmountRange] = useState<[number, number] | null>(
     minCents !== null || maxCents !== null ? [minCents ?? -Infinity, maxCents ?? Infinity] : null
   );
   const [redThreshold, setRedThreshold] = useState(-10000);
+
+  // The component stays mounted when the URL changes (e.g. command palette
+  // while already on /transactions), so the text/category/date filters must
+  // follow the search params, not only the initial state.
+  useEffect(() => {
+    setSearch(searchParams.get("recipient") ?? "");
+    setCategory0(searchParams.get("category0") ?? "");
+    setCategory1("");
+    setCategory2("");
+    if (fromParam && toParam) setCustomRange(fromParam, toParam);
+  }, [searchParams, fromParam, toParam, setCustomRange]);
 
   const amountBounds = useMemo<[number, number]>(() => {
     if (!data || data.length === 0) return [0, 0];
@@ -129,9 +147,18 @@ function TransactionsTable() {
     return [Math.min(...amounts), Math.max(...amounts)];
   }, [data]);
 
+  // Re-seed the slider when the data bounds change, keeping a `?min`/`?max`
+  // request (clamped to the bounds) instead of resetting to the full range.
   useEffect(() => {
-    setAmountRange(amountBounds);
-  }, [amountBounds[0], amountBounds[1]]);
+    if (minCents === null && maxCents === null) {
+      setAmountRange(amountBounds);
+      return;
+    }
+    setAmountRange([
+      Math.max(minCents ?? -Infinity, amountBounds[0]),
+      Math.min(maxCents ?? Infinity, amountBounds[1]),
+    ]);
+  }, [amountBounds[0], amountBounds[1], minCents, maxCents]);
 
   const filteredRows = useMemo(() => {
     if (!data) return [];
@@ -352,6 +379,7 @@ function TransactionsTable() {
               setCategory1("");
               setCategory2("");
               setAmountRange(amountBounds);
+              if (searchParams.size > 0) setSearchParams({}, { replace: true });
             }}
           >
             Filter zurücksetzen

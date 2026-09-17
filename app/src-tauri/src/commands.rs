@@ -1007,6 +1007,7 @@ pub fn get_review_count(state: State<AppState>) -> Result<i64, String> {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupInfo {
     pub path: String,
     pub created_at: String,
@@ -1025,28 +1026,23 @@ pub fn list_backups(state: State<AppState>) -> Result<Vec<BackupInfo>, String> {
     let db_dir = state.db_path.parent().ok_or("No parent directory")?;
     let db_name = state.db_path.file_name().ok_or("No file name")?;
 
+    let prefix = format!("{}.backup-", db_name.to_string_lossy());
+
     let mut backups = Vec::new();
     if let Ok(entries) = std::fs::read_dir(db_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if let Some(name) = path.file_name() {
-                let name_str = name.to_string_lossy();
-                if name_str.starts_with(&db_name.to_string_lossy().to_string()) && name_str.contains(".backup-") {
-                    if let Ok(metadata) = std::fs::metadata(&path) {
-                        if let Ok(modified) = metadata.modified() {
-                            if let Ok(duration) = modified.elapsed() {
-                                let created = std::time::SystemTime::now() - duration;
-                                let datetime: chrono::DateTime<chrono::Utc> = created.into();
-                                backups.push(BackupInfo {
-                                    path: path.to_string_lossy().to_string(),
-                                    created_at: datetime.format("%Y-%m-%d %H:%M:%S").to_string(),
-                                    bytes: metadata.len(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else { continue };
+            let Some(suffix) = name.strip_prefix(&prefix) else { continue };
+            // The filename timestamp is the creation time. File mtime is not:
+            // `fs::copy` preserves the source's last-write time on Windows.
+            let Some(created_at) = db::parse_backup_timestamp(suffix) else { continue };
+            let Ok(metadata) = std::fs::metadata(&path) else { continue };
+            backups.push(BackupInfo {
+                path: path.to_string_lossy().to_string(),
+                created_at: created_at.format("%Y-%m-%d %H:%M:%S").to_string(),
+                bytes: metadata.len(),
+            });
         }
     }
     backups.sort_by(|a, b| b.created_at.cmp(&a.created_at));

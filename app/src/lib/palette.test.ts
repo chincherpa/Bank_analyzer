@@ -50,6 +50,13 @@ describe("parseQuery", () => {
     expect(result2[0]).toEqual({ type: "view", path: "/import", label: "import" });
   });
 
+  it("matches view keywords by prefix, not substring", () => {
+    expect(parseQuery("fix")[0]).toEqual({ type: "view", path: "/fixed", label: "fixkosten" });
+    expect(parseQuery("Import Export GmbH")).toEqual([
+      { type: "recipient", name: "Import Export GmbH", exact: false },
+    ]);
+  });
+
   it("parses recipient with / prefix", () => {
     const result = parseQuery("/dm");
     expect(result).toEqual([{ type: "recipient", name: "dm", exact: false }]);

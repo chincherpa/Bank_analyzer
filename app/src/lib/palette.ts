@@ -72,11 +72,10 @@ export function parseQuery(input: string): PaletteIntent[] {
     duplicates: "/duplicates",
     categories: "/categories",
   };
-  const viewKey = Object.keys(views).find(
-    (k) =>
-      k.toLowerCase() === trimmed.toLowerCase() ||
-      trimmed.toLowerCase().includes(k.toLowerCase())
-  );
+  // Exact or prefix match only ("fix" → fixkosten). A substring match would
+  // turn recipient names like "Import Export GmbH" into navigation.
+  const needle = trimmed.toLowerCase();
+  const viewKey = Object.keys(views).find((k) => k === needle || (needle.length >= 3 && k.startsWith(needle)));
   if (viewKey) {
     results.push({ type: "view", path: views[viewKey], label: viewKey });
     return results;

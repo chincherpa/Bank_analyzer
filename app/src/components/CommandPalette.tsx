@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { getCategoryRules, getRecipientTransactionCounts } from "../lib/api";
+import { formatCents } from "../lib/format";
 import { parseQuery } from "../lib/palette";
 import type { PaletteIntent } from "../lib/palette";
 
@@ -57,8 +58,9 @@ export function CommandPalette() {
         break;
       case "amount":
         const params = new URLSearchParams();
-        if (intent.min !== undefined) params.set("min", String(Math.floor(intent.min / 100)));
-        if (intent.max !== undefined) params.set("max", String(Math.floor(intent.max / 100)));
+        // Intents carry cents; the URL carries euros with decimals so `=49.99` survives.
+        if (intent.min !== undefined) params.set("min", (intent.min / 100).toFixed(2));
+        if (intent.max !== undefined) params.set("max", (intent.max / 100).toFixed(2));
         navigate(`/transactions?${params.toString()}`);
         break;
       case "date":
@@ -124,8 +126,8 @@ export function CommandPalette() {
                 <code>fixkosten</code> – Views
               </div>
             </div>
-          ) : intents.length > 0 ? (
-            <div>
+          ) : (
+            <>
               {intents.map((intent, idx) => (
                 <div
                   key={idx}
@@ -133,7 +135,8 @@ export function CommandPalette() {
                   onClick={() => handleSelect(intent)}
                 >
                   <span className="result-label">
-                    {intent.type === "amount" && `Betrag: ${intent.min || "−∞"} to ${intent.max || "∞"} €`}
+                    {intent.type === "amount" &&
+                      `Betrag: ${intent.min !== undefined ? formatCents(intent.min) : "−∞"} bis ${intent.max !== undefined ? formatCents(intent.max) : "∞"}`}
                     {intent.type === "category0" && `Kategorie: ${intent.value}`}
                     {intent.type === "date" && `Datum: ${intent.from} bis ${intent.to}`}
                     {intent.type === "recipient" && `Empfänger: ${intent.name}`}
@@ -141,9 +144,6 @@ export function CommandPalette() {
                   </span>
                 </div>
               ))}
-            </div>
-          ) : (
-            <>
               {suggestions.recipients.length > 0 && (
                 <div>
                   <div className="palette-group-label">Empfänger</div>

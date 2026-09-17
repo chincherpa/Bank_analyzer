@@ -86,11 +86,27 @@ pub fn backup_database(path: &Path) -> Result<std::path::PathBuf> {
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     drop(conn);
 
-    let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S");
+    let timestamp = chrono::Utc::now().format(BACKUP_TIMESTAMP_FORMAT);
     let base_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("bank_analyzer.sqlite");
-    let backup_path = path.with_file_name(format!("{}.backup-{}", base_name, timestamp));
+    let mut backup_path = path.with_file_name(format!("{}.backup-{}", base_name, timestamp));
+    // Second granularity: a second backup within the same second must not
+    // silently overwrite the first.
+    let mut counter = 1;
+    while backup_path.exists() {
+        backup_path = path.with_file_name(format!("{}.backup-{}-{}", base_name, timestamp, counter));
+        counter += 1;
+    }
     std::fs::copy(path, &backup_path).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     Ok(backup_path)
+}
+
+const BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%d%H%M%S";
+
+/// Parses the part after `.backup-` in a backup filename (`YYYYMMDDHHMMSS`,
+/// optionally followed by `-N` for same-second collisions) into its UTC timestamp.
+pub fn parse_backup_timestamp(suffix: &str) -> Option<chrono::NaiveDateTime> {
+    let digits = suffix.split('-').next()?;
+    chrono::NaiveDateTime::parse_from_str(digits, BACKUP_TIMESTAMP_FORMAT).ok()
 }
 
 fn migrate_dedup_hashes(conn: &Connection) -> Result<()> {
@@ -437,6 +453,17 @@ pub fn set_app_metadata(conn: &Connection, key: &str, value: &str) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_backup_timestamp_with_and_without_collision_suffix() {
+        let expected = chrono::NaiveDate::from_ymd_opt(2026, 9, 17)
+            .unwrap()
+            .and_hms_opt(14, 5, 9)
+            .unwrap();
+        assert_eq!(parse_backup_timestamp("20260917140509"), Some(expected));
+        assert_eq!(parse_backup_timestamp("20260917140509-2"), Some(expected));
+        assert_eq!(parse_backup_timestamp("garbage"), None);
+    }
 
     fn sample_tx(hash: &str) -> NewTransaction {
         NewTransaction {

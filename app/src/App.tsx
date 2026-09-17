@@ -26,6 +26,18 @@ function Nav() {
     queryFn: getReviewCount,
   });
 
+  // The count derives from transactions + category rules; refresh it whenever
+  // any view invalidates either, instead of wiring it into every mutation site.
+  useEffect(() => {
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "invalidate") return;
+      const key = event.query.queryKey[0];
+      if (key === "transactions" || key === "category-rules") {
+        queryClient.invalidateQueries({ queryKey: ["review-count"] });
+      }
+    });
+  }, [queryClient]);
+
   const handleReload = async () => {
     setReloading(true);
     try {
