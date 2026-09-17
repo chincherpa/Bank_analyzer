@@ -264,3 +264,22 @@ export const getBudgets = () => invoke<Budget[]>("get_budgets");
 export const upsertBudget = (budget: Budget) => invoke<number>("upsert_budget", { budget });
 
 export const deleteBudget = (id: number) => invoke<void>("delete_budget", { id });
+
+/** A known account balance on a given day — the reference point `lib/balance.ts`'s
+ * `reconstruct` walks forward/backward from using each day's net transaction total. */
+export interface BalanceAnchor {
+  day: string;
+  cents: number;
+}
+
+export const getBalanceAnchor = () => invoke<BalanceAnchor | null>("get_balance_anchor");
+
+export const setBalanceAnchor = (anchor: BalanceAnchor) => invoke<void>("set_balance_anchor", { anchor });
+
+export interface DailyTotal {
+  day: string;
+  netCents: number;
+}
+
+export const getDailyTotals = (filter: { fromDate?: string; toDate?: string }) =>
+  invoke<DailyTotal[]>("get_daily_totals", { filter });

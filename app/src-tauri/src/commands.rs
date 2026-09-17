@@ -913,6 +913,65 @@ pub fn delete_budget(state: State<AppState>, id: i64) -> Result<(), String> {
     db::delete_budget(&conn, id).map_err(|e| e.to_string())
 }
 
+// ---- Balance anchor ------------------------------------------------------
+
+const BALANCE_ANCHOR_KEY: &str = "balance_anchor";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BalanceAnchor {
+    pub day: String,
+    pub cents: i64,
+}
+
+#[tauri::command]
+pub fn get_balance_anchor(state: State<AppState>) -> Result<Option<BalanceAnchor>, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match db::get_app_metadata(&conn, BALANCE_ANCHOR_KEY).map_err(|e| e.to_string())? {
+        Some(raw) => serde_json::from_str(&raw).map(Some).map_err(|e| e.to_string()),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub fn set_balance_anchor(state: State<AppState>, anchor: BalanceAnchor) -> Result<(), String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let raw = serde_json::to_string(&anchor).map_err(|e| e.to_string())?;
+    db::set_app_metadata(&conn, BALANCE_ANCHOR_KEY, &raw).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyTotal {
+    pub day: String,
+    pub net_cents: i64,
+}
+
+/// Net booked amount per day (income positive + expense negative, raw
+/// `SUM(amount_cents)` — unlike the expense-only aggregates elsewhere in this
+/// file). A day with no transactions is simply absent; the frontend's
+/// `reconstruct` fills gaps with 0 net.
+#[tauri::command]
+pub fn get_daily_totals(state: State<AppState>, filter: StatsFilter) -> Result<Vec<DailyTotal>, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    get_daily_totals_impl(&conn, &filter)
+}
+
+fn get_daily_totals_impl(conn: &rusqlite::Connection, filter: &StatsFilter) -> Result<Vec<DailyTotal>, String> {
+    let from = filter.from_date.clone().unwrap_or_else(|| "2000-01-01".to_string());
+    let to = filter.to_date.clone().unwrap_or_else(|| "9999-12-31".to_string());
+
+    let mut stmt = conn.prepare(
+        "SELECT booking_day, SUM(amount_cents) FROM transactions
+         WHERE booking_day BETWEEN ?1 AND ?2
+         GROUP BY booking_day ORDER BY booking_day"
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(rusqlite::params![from, to], |row| {
+        Ok(DailyTotal { day: row.get(0)?, net_cents: row.get(1)? })
+    }).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn list_import_batches(state: State<AppState>) -> Result<Vec<crate::models::ImportBatch>, String> {
     let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1237,5 +1296,66 @@ mod tests {
         let buckets = get_monthly_category_totals_impl(&conn, &filter).unwrap();
         assert_eq!(buckets.len(), 1);
         assert_eq!(buckets[0].year_month, "2026-08");
+    }
+
+    #[test]
+    fn balance_anchor_roundtrips_through_app_metadata() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        assert_eq!(db::get_app_metadata(&conn, "balance_anchor").unwrap(), None);
+
+        let anchor = BalanceAnchor { day: "2026-08-15".into(), cents: 123456 };
+        let raw = serde_json::to_string(&anchor).unwrap();
+        db::set_app_metadata(&conn, "balance_anchor", &raw).unwrap();
+
+        let stored = db::get_app_metadata(&conn, "balance_anchor").unwrap().unwrap();
+        let parsed: BalanceAnchor = serde_json::from_str(&stored).unwrap();
+        assert_eq!(parsed.day, "2026-08-15");
+        assert_eq!(parsed.cents, 123456);
+    }
+
+    #[test]
+    fn get_daily_totals_sums_net_amount_per_day_without_sign_flip() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        let mut expense = sample_tx("hash-expense");
+        expense.booking_day = "2026-08-05".into();
+        expense.amount_cents = -3000;
+        db::insert_transaction(&conn, &expense).unwrap();
+
+        let mut income_same_day = sample_tx("hash-income");
+        income_same_day.booking_day = "2026-08-05".into();
+        income_same_day.amount_cents = 5000;
+        db::insert_transaction(&conn, &income_same_day).unwrap();
+
+        let mut other_day = sample_tx("hash-other-day");
+        other_day.booking_day = "2026-08-06".into();
+        other_day.amount_cents = -100;
+        db::insert_transaction(&conn, &other_day).unwrap();
+
+        let mut out_of_range = sample_tx("hash-out");
+        out_of_range.booking_day = "2026-01-01".into();
+        out_of_range.amount_cents = -999;
+        db::insert_transaction(&conn, &out_of_range).unwrap();
+
+        let filter = StatsFilter { from_date: Some("2026-08-01".into()), to_date: Some("2026-08-31".into()) };
+        let totals = get_daily_totals_impl(&conn, &filter).unwrap();
+        assert_eq!(totals.len(), 2);
+        let aug5 = totals.iter().find(|t| t.day == "2026-08-05").unwrap();
+        assert_eq!(aug5.net_cents, -3000 + 5000);
+        let aug6 = totals.iter().find(|t| t.day == "2026-08-06").unwrap();
+        assert_eq!(aug6.net_cents, -100);
+    }
+
+    #[test]
+    fn get_daily_totals_omits_days_with_no_transactions() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        let mut tx = sample_tx("hash-a");
+        tx.booking_day = "2026-08-05".into();
+        tx.amount_cents = -100;
+        db::insert_transaction(&conn, &tx).unwrap();
+
+        let filter = StatsFilter { from_date: Some("2026-08-01".into()), to_date: Some("2026-08-10".into()) };
+        let totals = get_daily_totals_impl(&conn, &filter).unwrap();
+        assert_eq!(totals.len(), 1);
+        assert_eq!(totals[0].day, "2026-08-05");
     }
 }

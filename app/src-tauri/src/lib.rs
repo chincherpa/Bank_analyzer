@@ -64,6 +64,9 @@ pub fn run() {
             commands::get_budgets,
             commands::upsert_budget,
             commands::delete_budget,
+            commands::get_balance_anchor,
+            commands::set_balance_anchor,
+            commands::get_daily_totals,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

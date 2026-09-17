@@ -1,8 +1,18 @@
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState, FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, Link } from "react-router-dom";
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
-import { getDashboardStats, DashboardStats, getBudgets, getMonthlyCategoryTotals, getTransactions } from "../lib/api";
+import { BarChart, Bar, LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
+import {
+  getDashboardStats,
+  DashboardStats,
+  getBudgets,
+  getMonthlyCategoryTotals,
+  getTransactions,
+  getBalanceAnchor,
+  setBalanceAnchor,
+  getDailyTotals,
+  BalanceAnchor,
+} from "../lib/api";
 import { formatCents } from "../lib/format";
 import { useTimeframeStore, previousYearRange, shiftMonths } from "../lib/timeframe";
 import { TimeframePicker } from "../components/TimeframePicker";
@@ -10,6 +20,8 @@ import { delta, formatDelta, deltaColor, DeltaDirection } from "../lib/compare";
 import { budgetStatus } from "../lib/budgets";
 import { buildFixedCostGroups } from "../lib/fixedCosts";
 import { buildInsights, MAX_INSIGHTS } from "../lib/insights";
+import { reconstruct, monthEndForecast } from "../lib/balance";
+import { parseEuro } from "../lib/matchRule";
 import { BudgetProgressBar } from "./Budgets";
 
 function todayIso(): string {
@@ -45,6 +57,60 @@ function StatDelta({
     <div className="stat-delta" style={{ color: deltaColor(d.cents, favorableDirection) }}>
       {formatDelta(d)}
     </div>
+  );
+}
+
+/** Same euro-notation convention as lib/matchRule.ts's (unexported) `euroInput`
+ * (see also views/Budgets.tsx's local copy of the same helper). */
+function euroInput(cents: number): string {
+  return (cents / 100).toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false });
+}
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** Small collapsible form to record a known balance on a given day — the
+ * reference point the balance chart and forecast reconstruct from. */
+function BalanceAnchorForm({ anchor }: { anchor: BalanceAnchor | null }) {
+  const queryClient = useQueryClient();
+  const [day, setDay] = useState(anchor?.day ?? todayIso());
+  const [amountText, setAmountText] = useState(anchor ? euroInput(anchor.cents) : "");
+  const [saving, setSaving] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    const cents = parseEuro(amountText);
+    if (cents === null) return;
+    setSaving(true);
+    try {
+      await setBalanceAnchor({ day, cents });
+      queryClient.invalidateQueries({ queryKey: ["balance-anchor"] });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <details>
+      <summary>Kontostand-Anker {anchor ? "ändern" : "setzen"}</summary>
+      <form onSubmit={submit} style={{ display: "flex", gap: "0.5rem", alignItems: "center", marginTop: "0.5rem", flexWrap: "wrap" }}>
+        <span>Kontostand am</span>
+        <input type="date" value={day} onChange={(e) => setDay(e.target.value)} required />
+        <span>war</span>
+        <input
+          type="text"
+          value={amountText}
+          onChange={(e) => setAmountText(e.target.value)}
+          placeholder="0,00"
+          style={{ width: "6rem" }}
+          required
+        />
+        <button type="submit" disabled={saving}>Speichern</button>
+      </form>
+    </details>
   );
 }
 
@@ -107,6 +173,49 @@ export function Dashboard() {
     [monthly24, fixedGroups, recentTx, insightBudgets]
   );
   const visibleInsights = showAllInsights ? insights : insights.slice(0, MAX_INSIGHTS);
+
+  // Kontostand (B6): reconstructs a daily balance series from one user-set
+  // anchor point (see BalanceAnchorForm) plus each day's net transaction
+  // total. The fetched range has to reach far enough to (a) connect the
+  // anchor to the visible timeframe and (b) cover the trailing 90-day window
+  // used below for the variable-spend median, so it's the widest of all three.
+  const { data: anchor } = useQuery({ queryKey: ["balance-anchor"], queryFn: getBalanceAnchor });
+  const today = todayIso();
+  const medianWindowFrom = daysAgoIso(90);
+  const balanceRangeFrom = anchor ? [anchor.day, fromDate, medianWindowFrom].reduce((min, d) => (d < min ? d : min)) : fromDate;
+  const balanceRangeTo = anchor ? [anchor.day, toDate, today].reduce((max, d) => (d > max ? d : max)) : toDate;
+  const { data: balanceDailyTotals } = useQuery({
+    queryKey: ["daily-totals-balance", balanceRangeFrom, balanceRangeTo],
+    queryFn: () => getDailyTotals({ fromDate: balanceRangeFrom, toDate: balanceRangeTo }),
+    enabled: !!anchor,
+  });
+  const reconstructedBalance = useMemo(
+    () => (anchor ? reconstruct(anchor, balanceDailyTotals ?? []) : []),
+    [anchor, balanceDailyTotals]
+  );
+  const visibleBalancePoints = useMemo(
+    () => reconstructedBalance.filter((p) => p.day >= fromDate && p.day <= toDate),
+    [reconstructedBalance, fromDate, toDate]
+  );
+  const currentBalanceCents = useMemo(() => {
+    if (reconstructedBalance.length === 0) return null;
+    const todayPoint = reconstructedBalance.find((p) => p.day === today);
+    return todayPoint ? todayPoint.balanceCents : reconstructedBalance[reconstructedBalance.length - 1].balanceCents;
+  }, [reconstructedBalance, today]);
+  // Typical daily variable (non-fixed) spend, estimated as the median
+  // absolute net-expense day over the trailing 90 days — a stable "normal
+  // day" baseline that isn't skewed by the occasional zero-spend or
+  // once-a-month big-ticket day the way a mean would be.
+  const variableMedianCentsPerDay = useMemo(() => {
+    const negativeDays = (balanceDailyTotals ?? [])
+      .filter((d) => d.day >= medianWindowFrom && d.netCents < 0)
+      .map((d) => Math.abs(d.netCents));
+    return negativeDays.length > 0 ? median(negativeDays) : 0;
+  }, [balanceDailyTotals, medianWindowFrom]);
+  const monthEndForecastCents = useMemo(
+    () => (currentBalanceCents === null ? null : monthEndForecast(currentBalanceCents, fixedGroups, variableMedianCentsPerDay, today)),
+    [currentBalanceCents, fixedGroups, variableMedianCentsPerDay, today]
+  );
 
   if (isLoading) return <div>Lade...</div>;
   if (error) return <div>Fehler: {String(error)}</div>;
@@ -183,6 +292,30 @@ export function Dashboard() {
           ))}
         </div>
       )}
+
+      <div className="stat-tile" style={{ marginBottom: "1.5rem" }}>
+        <div className="label">Kontostand</div>
+        <BalanceAnchorForm anchor={anchor ?? null} />
+        {!anchor && <p className="hint">Kontostand-Anker setzen, um den Saldo-Verlauf zu sehen</p>}
+        {anchor && (
+          <>
+            <ResponsiveContainer width="100%" height={220}>
+              <LineChart data={visibleBalancePoints}>
+                <XAxis dataKey="day" stroke="#a8adb8" />
+                <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} />
+                <Tooltip formatter={(v) => formatCents(Number(v))} />
+                <Line type="monotone" dataKey="balanceCents" stroke="#5b8def" name="Saldo" dot={false} />
+              </LineChart>
+            </ResponsiveContainer>
+            <div className="stat-tiles">
+              <div className="stat-tile">
+                <div className="label">Erwartet Monatsende</div>
+                <div className="value">{monthEndForecastCents !== null ? formatCents(monthEndForecastCents) : "–"}</div>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
 
       <h3>Einnahmen/Ausgaben pro Monat</h3>
       <ResponsiveContainer width="100%" height={280}>

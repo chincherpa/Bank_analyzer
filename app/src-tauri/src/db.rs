@@ -414,6 +414,24 @@ pub fn delete_budget(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Generic single-key lookup into `app_metadata` — reusable beyond the
+/// balance anchor (e.g. `dedup_hash_version` above uses the same table by hand).
+pub fn get_app_metadata(conn: &Connection, key: &str) -> Result<Option<String>> {
+    conn.query_row("SELECT value FROM app_metadata WHERE key = ?1", params![key], |row| row.get(0))
+        .optional()
+}
+
+/// Generic upsert into `app_metadata`, same pattern as `migrate_dedup_hashes`'s
+/// `dedup_hash_version` write above.
+pub fn set_app_metadata(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO app_metadata (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -701,5 +719,29 @@ mod tests {
         let id = upsert_budget(&conn, &sample_budget("Wohnen", None, 90000)).unwrap();
         delete_budget(&conn, id).unwrap();
         assert!(load_budgets(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn get_app_metadata_returns_none_for_unknown_key() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        assert_eq!(get_app_metadata(&conn, "nope").unwrap(), None);
+    }
+
+    #[test]
+    fn set_app_metadata_then_get_roundtrips() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        set_app_metadata(&conn, "balance_anchor", "{\"day\":\"2026-01-01\",\"cents\":100}").unwrap();
+        assert_eq!(
+            get_app_metadata(&conn, "balance_anchor").unwrap(),
+            Some("{\"day\":\"2026-01-01\",\"cents\":100}".to_string())
+        );
+    }
+
+    #[test]
+    fn set_app_metadata_overwrites_existing_value() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        set_app_metadata(&conn, "k", "first").unwrap();
+        set_app_metadata(&conn, "k", "second").unwrap();
+        assert_eq!(get_app_metadata(&conn, "k").unwrap(), Some("second".to_string()));
     }
 }
