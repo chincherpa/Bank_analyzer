@@ -93,9 +93,9 @@ export function RecipientProfile() {
 
       <h3>Monatsverlauf</h3>
       <ResponsiveContainer width="100%" height={240}>
-        <BarChart data={stats.monthly}>
+        <BarChart data={stats.monthly} margin={{ left: 12 }}>
           <XAxis dataKey="yearMonth" stroke="#a8adb8" />
-          <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} />
+          <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} width={90} />
           <Tooltip formatter={(v) => formatCents(Number(v))} labelFormatter={(l) => `Monat ${l}`} />
           <Bar dataKey="expenseCents" fill="#fc8181" name="Ausgaben" />
           <Bar dataKey="incomeCents" fill="#68d391" name="Einnahmen" />

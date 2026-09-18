@@ -191,9 +191,9 @@ export function FixedCosts() {
 
       <h3>Gebuchte Fixkosten pro Monat</h3>
       <ResponsiveContainer width="100%" height={280}>
-        <BarChart data={chartData}>
+        <BarChart data={chartData} margin={{ left: 12 }}>
           <XAxis dataKey="yearMonth" stroke="#a8adb8" />
-          <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} />
+          <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} width={90} />
           <Tooltip formatter={(v) => formatCents(Number(v))} labelFormatter={(l) => `Monat ${l}`} />
           <Bar dataKey="totalCents" fill="#5b8def" name="Fixkosten" />
         </BarChart>
@@ -202,9 +202,9 @@ export function FixedCosts() {
       <h3>Fixkosten-Monatslast im Zeitverlauf</h3>
       <p className="hint">Normalisierte Monatslast aller laufenden Fixkosten zum jeweiligen Preis — zeigt, wie die Grundlast über die Jahre gewachsen ist.</p>
       <ResponsiveContainer width="100%" height={240}>
-        <LineChart data={timeline}>
+        <LineChart data={timeline} margin={{ left: 12 }}>
           <XAxis dataKey="yearMonth" stroke="#a8adb8" minTickGap={40} />
-          <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} />
+          <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} width={90} />
           <Tooltip formatter={(v) => [formatCents(Number(v)), "Monatslast"]} labelFormatter={(l) => `Monat ${l}`} />
           <Line type="stepAfter" dataKey="totalCents" stroke="#f6ad55" dot={false} strokeWidth={2} />
         </LineChart>

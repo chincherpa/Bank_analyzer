@@ -10,9 +10,27 @@ import type { EChartsType } from "echarts/core";
 
 echarts.use([SankeyChart, TooltipComponent, CanvasRenderer]);
 import { getTransactions } from "../lib/api";
-import { buildSankey, descendantNames, optionFromGraph, subgraph, type SankeyGraph } from "../lib/sankey";
+import { buildSankey, descendantNames, optionFromGraph, subgraph, type SankeyGraph, type SankeyMode } from "../lib/sankey";
 import { useTimeframeStore } from "../lib/timeframe";
 import { TimeframePicker } from "../components/TimeframePicker";
+
+const MODE_STORAGE_KEY = "sankey-mode";
+
+function loadMode(): SankeyMode {
+  try {
+    return localStorage.getItem(MODE_STORAGE_KEY) === "compact" ? "compact" : "detailed";
+  } catch {
+    return "detailed";
+  }
+}
+
+function saveMode(mode: SankeyMode) {
+  try {
+    localStorage.setItem(MODE_STORAGE_KEY, mode);
+  } catch {
+    // storage unavailable (private window etc.) — the toggle still works for this session
+  }
+}
 
 export function SankeyDiagram() {
   const { fromDate, toDate } = useTimeframeStore();
@@ -28,13 +46,28 @@ export function SankeyDiagram() {
   // the current value without needing to re-subscribe on every focus change.
   const focusKeyRef = useRef<string | null>(null);
   const [focus, setFocus] = useState<{ key: string; display: string } | null>(null);
+  const [mode, setMode] = useState<SankeyMode>(loadMode);
+  // Same trick as focusKeyRef: the click handler renders with whatever mode is current.
+  const modeRef = useRef<SankeyMode>(mode);
+  modeRef.current = mode;
+  // The graph currently on screen (full graph or a focused subgraph), so a mode
+  // switch can re-render it without losing the drill-down.
+  const shownGraphRef = useRef<SankeyGraph | null>(null);
 
   const renderGraph = (graph: SankeyGraph) => {
     if (!chartRef.current) return;
-    const { option, height } = optionFromGraph(graph);
+    shownGraphRef.current = graph;
+    const { option, height } = optionFromGraph(graph, modeRef.current);
     if (containerRef.current) containerRef.current.style.height = `${height}px`;
     chartRef.current.resize();
     chartRef.current.setOption(option, { notMerge: true });
+  };
+
+  const changeMode = (next: SankeyMode) => {
+    setMode(next);
+    saveMode(next);
+    modeRef.current = next;
+    if (shownGraphRef.current) renderGraph(shownGraphRef.current);
   };
 
   useEffect(() => {
@@ -75,6 +108,7 @@ export function SankeyDiagram() {
     if (data.length === 0) {
       chartRef.current.clear();
       graphRef.current = null;
+      shownGraphRef.current = null;
       return;
     }
     const graph = buildSankey(data);
@@ -95,6 +129,22 @@ export function SankeyDiagram() {
     <div>
       <h2>Sankey-Diagramm</h2>
       <TimeframePicker />
+      <div className="sankey-mode" role="group" aria-label="Ansicht">
+        <button
+          onClick={() => changeMode("compact")}
+          aria-pressed={mode === "compact"}
+          title="Gesamtansicht mit begrenzter Höhe"
+        >
+          Kompakt
+        </button>
+        <button
+          onClick={() => changeMode("detailed")}
+          aria-pressed={mode === "detailed"}
+          title="Höhe wächst mit der Anzahl Einträge, alle Beschriftungen sichtbar"
+        >
+          Ausführlich
+        </button>
+      </div>
       {isLoading && <div>Lade...</div>}
       {error && <div>Fehler: {String(error)}</div>}
       {focus && (

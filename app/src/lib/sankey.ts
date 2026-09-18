@@ -307,17 +307,43 @@ export interface SankeyChart {
   height: number;
 }
 
-export function sankeyOption(transactions: Transaction[]): SankeyChart {
-  return optionFromGraph(buildSankey(transactions));
+export function sankeyOption(transactions: Transaction[], mode: SankeyMode = "detailed"): SankeyChart {
+  return optionFromGraph(buildSankey(transactions), mode);
 }
 
-export function optionFromGraph(graph: SankeyGraph): SankeyChart {
+/**
+ * Vertical budget per node in the densest column: one label line (12.5px font
+ * plus leading) and the gap to the next node. The canvas grows with the node
+ * count rather than squeezing nodes into a fixed height, so every node keeps a
+ * readable label row and the page scrolls instead of labels overlapping.
+ */
+export const ROW_PX = 22;
+const MIN_HEIGHT = 560;
+/** Compact mode keeps the whole diagram in view: the canvas stops growing here
+ * and nodes are squeezed with a smaller gap instead, so dense columns overlap
+ * their labels — the trade-off for an at-a-glance overview. */
+export const COMPACT_MAX_HEIGHT = 1600;
+const COMPACT_ROW_PX = 24;
+
+export type SankeyMode = "compact" | "detailed";
+
+export function chartHeight(maxColumn: number, mode: SankeyMode): number {
+  if (mode === "compact") return Math.max(MIN_HEIGHT, Math.min(maxColumn * COMPACT_ROW_PX, COMPACT_MAX_HEIGHT));
+  return Math.max(MIN_HEIGHT, maxColumn * ROW_PX);
+}
+
+/** Fixed nodeGap eats into the plot height regardless of value: in compact mode
+ * a dense column needs a smaller gap or the layout overflows the capped canvas.
+ * Detailed mode grows the canvas instead and can afford one steady gap. */
+export function nodeGapFor(maxColumn: number, mode: SankeyMode): number {
+  if (mode === "detailed") return 8;
+  return maxColumn > 30 ? 6 : maxColumn > 18 ? 10 : 16;
+}
+
+export function optionFromGraph(graph: SankeyGraph, mode: SankeyMode = "detailed"): SankeyChart {
   const { nodes, links } = graph;
   const maxColumn = maxNodesPerColumn(nodes);
-  // Fixed nodeGap eats into the plot height regardless of value, so a dense
-  // column needs a smaller gap and a taller canvas or the layout overflows it.
-  const nodeGap = maxColumn > 30 ? 6 : maxColumn > 18 ? 10 : 16;
-  const height = Math.max(560, Math.min(maxColumn * 24, 1600));
+  const height = chartHeight(maxColumn, mode);
   const option: EChartsOption = {
     backgroundColor: "transparent",
     tooltip: {
@@ -342,7 +368,7 @@ export function optionFromGraph(graph: SankeyGraph): SankeyChart {
         top: 16,
         bottom: 16,
         nodeWidth: 14,
-        nodeGap,
+        nodeGap: nodeGapFor(maxColumn, mode),
         // 0 keeps nodes in data order (already category-grouped, value-sorted
         // within category) — echarts' default iterative crossing-minimizer
         // reorders columns freely, which scrambles that grouping on real data.

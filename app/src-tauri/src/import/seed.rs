@@ -3,6 +3,7 @@ use serde::Serialize;
 use crate::models::CategoryRule;
 use crate::db;
 use crate::import::dedup::compute_hash;
+use crate::import::matcher;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,7 +16,7 @@ pub struct SeedSummary {
 
 const MAPPING_CSV: &str = include_str!("../../seed/mapping.csv");
 const WERTE_CSV: &str = include_str!("../../seed/werte.csv");
-const UMSAETZE2_CSV: &str = include_str!("../../seed/umsaetze2.csv");
+const TRANSAKTIONEN_CSV: &str = include_str!("../../seed/transaktionen.csv");
 
 fn parse_semicolon_csv_utf8(content: &str) -> Vec<Vec<String>> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
@@ -53,7 +54,7 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
         aliases_loaded += 1;
     }
 
-    // 2. werte.csv -> category_rules  (columns: Name;Kategorie 0;Kategorie 1;Kategorie 2;Fix;OnOff;...)
+    // 2. werte.csv -> category_rules  (columns: Name;Kategorie 0;Kategorie 1;Kategorie 2;Fix)
     let werte_rows = parse_semicolon_csv_utf8(WERTE_CSV);
     let mut rules_loaded = 0i64;
     for row in &werte_rows {
@@ -65,7 +66,6 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
         let cat1 = get(row, 2);
         let cat2 = get(row, 3);
         let fix = get(row, 4).to_lowercase() == "ja";
-        let onoff = get(row, 5);
         let rule = CategoryRule {
             id: 0,
             recipient_clean: name.clone(),
@@ -73,41 +73,31 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
             category_1: if cat1.is_empty() { None } else { Some(cat1) },
             category_2: if cat2.is_empty() { None } else { Some(cat2) },
             is_fixed: fix,
-            flow_type: if onoff.is_empty() { None } else { Some(onoff) },
+            flow_type: None,
         };
         db::upsert_rule(&tx, &rule).map_err(|e| e.to_string())?;
         rules_loaded += 1;
     }
 
-    // 3. umsaetze2.csv -> transactions (already categorized; fixed column positions,
-    //    see docs/superpowers/plans/2026-08-17-bank-analyzer.md Task 9 comments for the layout).
-    const I_KONTONUMMER: usize = 0;
-    const I_DATUM: usize = 1;
-    const I_BUCHUNGSTAG: usize = 2;
-    const I_WERTSTELLUNG: usize = 3;
-    const I_BETRAG: usize = 4;
-    const I_SCHLUESSEL: usize = 5;
-    const I_ART: usize = 6;
-    const I_EMPFAENGER: usize = 7;
-    const I_IBAN: usize = 8;
-    const I_BIC: usize = 9;
-    const I_GLAEUBIGER: usize = 10;
-    const I_MANDATSREF: usize = 11;
-    const I_MANDATSDATUM: usize = 12;
-    const I_VWZ_START: usize = 13;
-    const I_VWZ_END: usize = 19; // inclusive: Vwz.0..Vwz.5 plus the stray "Vwz" column
-    const I_BEMERKUNG: usize = 20;
-    const I_KATEGORIE_0: usize = 25;
-    const I_KATEGORIE_1: usize = 26;
-    const I_KATEGORIE_2: usize = 27;
-    const I_FIX: usize = 28;
-    const I_ONOFF: usize = 29;
+    // 3. transaktionen.csv -> transactions (columns: Datum;Betrag;Empfaenger;Vwz;Bemerkung;
+    //    no account number, no separate Buchungstag/Wertstellung, no IBAN/BIC/mandate data,
+    //    and not pre-categorized: categories are resolved the same way a live CSV import
+    //    resolves them, via aliases (mapping.csv) + category_rules (werte.csv) loaded above.
+    const I_DATUM: usize = 0;
+    const I_BETRAG: usize = 1;
+    const I_EMPFAENGER: usize = 2;
+    const I_VWZ: usize = 3;
+    const I_BEMERKUNG: usize = 4;
 
-    let umsaetze_rows = parse_semicolon_csv_utf8(UMSAETZE2_CSV);
+    let aliases = db::load_aliases(&tx).map_err(|e| e.to_string())?;
+    let rules = db::load_rules(&tx).map_err(|e| e.to_string())?;
+    let match_rules = db::load_match_rules(&tx).map_err(|e| e.to_string())?;
+
+    let transaktionen_rows = parse_semicolon_csv_utf8(TRANSAKTIONEN_CSV);
     let mut transactions_loaded = 0i64;
     let mut transactions_skipped = 0i64;
 
-    for row in &umsaetze_rows {
+    for row in &transaktionen_rows {
         let datum_raw = get(row, I_DATUM);
         let betrag_raw = get(row, I_BETRAG);
         if datum_raw.is_empty() || betrag_raw.is_empty() {
@@ -128,72 +118,51 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
                 continue;
             }
         };
-        let buchungstag_raw = get(row, I_BUCHUNGSTAG);
-        let booking_day = if !buchungstag_raw.is_empty() {
-            crate::util::parse_german_date(&buchungstag_raw)
-                .map(|d| d.format("%Y-%m-%d").to_string())
-                .unwrap_or_else(|_| booking_datetime[..10].to_string())
-        } else {
-            booking_datetime[..10].to_string()
-        };
-        let wertstellung_raw = get(row, I_WERTSTELLUNG);
-        let value_date = if wertstellung_raw.is_empty() {
-            None
-        } else {
-            crate::util::parse_german_date(&wertstellung_raw)
-                .ok()
-                .map(|d| d.format("%Y-%m-%d").to_string())
-        };
+        let booking_day = booking_datetime[..10].to_string();
 
         let empfaenger = get(row, I_EMPFAENGER);
-        let mut purpose_parts: Vec<String> = (I_VWZ_START..=I_VWZ_END)
-            .map(|i| get(row, i))
-            .filter(|s| !s.is_empty())
-            .collect();
+        let purpose = get(row, I_VWZ);
         let bemerkung = get(row, I_BEMERKUNG);
-        if !bemerkung.is_empty() {
-            purpose_parts.push(bemerkung.clone());
-        }
-        let purpose = purpose_parts.join(" ");
         let note = if bemerkung.is_empty() { None } else { Some(bemerkung) };
 
-        let opt = |s: String| if s.is_empty() { None } else { Some(s) };
-        let cat0 = opt(get(row, I_KATEGORIE_0));
-        let cat1 = opt(get(row, I_KATEGORIE_1));
-        let cat2 = opt(get(row, I_KATEGORIE_2));
-        let is_fixed = get(row, I_FIX).to_lowercase() == "ja";
-        let flow_type = opt(get(row, I_ONOFF));
-        let direction = if amount_cents >= 0 { "Einnahme" } else { "Ausgabe" }.to_string();
-        let account_number = get(row, I_KONTONUMMER);
+        let account_number = String::new();
         let dedup_hash = compute_hash(&account_number, &booking_datetime, amount_cents, &empfaenger, &purpose);
 
-        let opt_field = |i: usize| opt(get(row, i));
+        let tx_fields = crate::import::match_rule::TxFields {
+            recipient_raw: &empfaenger,
+            purpose: &purpose,
+            iban: None,
+            booking_type: None,
+            amount_cents,
+        };
+        let cat = matcher::categorize(&tx_fields, &match_rules, &aliases, &rules, 0.85);
+        let direction = if amount_cents >= 0 { "Einnahme" } else { "Ausgabe" }.to_string();
 
         let new_tx = db::NewTransaction {
             account_number,
             booking_datetime,
             booking_day,
-            value_date,
+            value_date: None,
             amount_cents,
-            booking_key: opt_field(I_SCHLUESSEL),
-            booking_type: opt_field(I_ART),
-            recipient_raw: empfaenger.clone(),
-            recipient_iban: opt_field(I_IBAN),
-            recipient_bic: opt_field(I_BIC),
-            creditor_id: opt_field(I_GLAEUBIGER),
-            mandate_ref: opt_field(I_MANDATSREF),
-            mandate_date: opt_field(I_MANDATSDATUM),
+            booking_key: None,
+            booking_type: None,
+            recipient_raw: empfaenger,
+            recipient_iban: None,
+            recipient_bic: None,
+            creditor_id: None,
+            mandate_ref: None,
+            mandate_date: None,
             purpose,
-            recipient_clean: cat0.as_ref().map(|_| empfaenger.clone()),
-            category_0: cat0,
-            category_1: cat1,
-            category_2: cat2,
-            is_fixed,
-            flow_type,
+            recipient_clean: cat.recipient_clean,
+            category_0: cat.category_0,
+            category_1: cat.category_1,
+            category_2: cat.category_2,
+            is_fixed: cat.is_fixed,
+            flow_type: cat.flow_type,
             direction,
             dedup_hash,
-            category_source: Some("seed".to_string()),
-            source_file: "umsaetze2.csv".to_string(),
+            category_source: cat.source,
+            source_file: "transaktionen.csv".to_string(),
             imported_at: chrono::Utc::now().to_rfc3339(),
             note,
         };
@@ -219,17 +188,16 @@ pub fn run_seed(conn: &Connection) -> Result<SeedSummary, String> {
 // row's dedup_hash (same formula as run_seed) and writes its Bemerkung into the
 // matching transaction. Safe to call every startup — a no-op once notes are set.
 pub fn backfill_notes(conn: &Connection) -> Result<i64, String> {
-    const I_DATUM: usize = 1;
-    const I_BETRAG: usize = 4;
-    const I_EMPFAENGER: usize = 7;
-    const I_VWZ_START: usize = 13;
-    const I_VWZ_END: usize = 19;
-    const I_BEMERKUNG: usize = 20;
+    const I_DATUM: usize = 0;
+    const I_BETRAG: usize = 1;
+    const I_EMPFAENGER: usize = 2;
+    const I_VWZ: usize = 3;
+    const I_BEMERKUNG: usize = 4;
 
-    let umsaetze_rows = parse_semicolon_csv_utf8(UMSAETZE2_CSV);
+    let transaktionen_rows = parse_semicolon_csv_utf8(TRANSAKTIONEN_CSV);
     let mut updated = 0i64;
 
-    for row in &umsaetze_rows {
+    for row in &transaktionen_rows {
         let bemerkung = get(row, I_BEMERKUNG);
         if bemerkung.is_empty() {
             continue;
@@ -248,13 +216,8 @@ pub fn backfill_notes(conn: &Connection) -> Result<i64, String> {
             Err(_) => continue,
         };
         let empfaenger = get(row, I_EMPFAENGER);
-        let mut purpose_parts: Vec<String> = (I_VWZ_START..=I_VWZ_END)
-            .map(|i| get(row, i))
-            .filter(|s| !s.is_empty())
-            .collect();
-        purpose_parts.push(bemerkung.clone());
-        let purpose = purpose_parts.join(" ");
-        let dedup_hash = compute_hash(&get(row, 0), &booking_datetime, amount_cents, &empfaenger, &purpose);
+        let purpose = get(row, I_VWZ);
+        let dedup_hash = compute_hash("", &booking_datetime, amount_cents, &empfaenger, &purpose);
 
         let rows_changed = conn
             .execute(
@@ -278,8 +241,8 @@ mod tests {
         let summary = run_seed(&conn).unwrap();
 
         assert!(summary.aliases_loaded > 300, "expected >300 aliases, got {}", summary.aliases_loaded);
-        assert!(summary.rules_loaded > 500, "expected >500 rules, got {}", summary.rules_loaded);
-        assert!(summary.transactions_loaded > 4000, "expected >4000 transactions, got {}", summary.transactions_loaded);
+        assert!(summary.rules_loaded > 900, "expected >900 rules, got {}", summary.rules_loaded);
+        assert!(summary.transactions_loaded > 15000, "expected >15000 transactions, got {}", summary.transactions_loaded);
 
         let count = db::transaction_count(&conn).unwrap();
         assert_eq!(count, summary.transactions_loaded);
@@ -309,10 +272,12 @@ mod tests {
         let updated = backfill_notes(&conn).unwrap();
         assert!(updated > 1000, "expected >1000 notes backfilled, got {updated}");
 
+        // Not every seeded transaction has a Bemerkung in the source CSV, so some
+        // rows legitimately stay NULL; backfill only fills the ones that have one.
         let missing_after: i64 = conn
             .query_row("SELECT COUNT(*) FROM transactions WHERE note IS NULL", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(missing_after, 0);
+        assert!(missing_after < missing_before, "expected fewer NULL notes after backfill");
 
         let again = backfill_notes(&conn).unwrap();
         assert_eq!(again, 0, "backfill must be a no-op once notes are set");

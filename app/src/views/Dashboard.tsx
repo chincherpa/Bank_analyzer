@@ -300,9 +300,9 @@ export function Dashboard() {
         {anchor && (
           <>
             <ResponsiveContainer width="100%" height={220}>
-              <LineChart data={visibleBalancePoints}>
+              <LineChart data={visibleBalancePoints} margin={{ left: 12 }}>
                 <XAxis dataKey="day" stroke="#a8adb8" />
-                <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} />
+                <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} width={90} />
                 <Tooltip formatter={(v) => formatCents(Number(v))} />
                 <Line type="monotone" dataKey="balanceCents" stroke="#5b8def" name="Saldo" dot={false} />
               </LineChart>
@@ -321,6 +321,7 @@ export function Dashboard() {
       <ResponsiveContainer width="100%" height={280}>
         <BarChart
           data={data.monthly}
+          margin={{ left: 12 }}
           onClick={(state) => {
             const yearMonth = state?.activeLabel;
             if (typeof yearMonth === "string") {
@@ -330,7 +331,7 @@ export function Dashboard() {
           }}
         >
           <XAxis dataKey="yearMonth" stroke="#a8adb8" />
-          <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} />
+          <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} width={90} />
           <Tooltip formatter={(v) => formatCents(Number(v))} />
           <Bar dataKey="incomeCents" fill="#68d391" name="Einnahmen" cursor="pointer" />
           <Bar dataKey="expenseCents" fill="#fc8181" name="Ausgaben" cursor="pointer" />
