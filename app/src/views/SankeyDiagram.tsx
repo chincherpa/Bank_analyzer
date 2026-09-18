@@ -10,27 +10,48 @@ import type { EChartsType } from "echarts/core";
 
 echarts.use([SankeyChart, TooltipComponent, CanvasRenderer]);
 import { getTransactions } from "../lib/api";
-import { buildSankey, descendantNames, optionFromGraph, subgraph, type SankeyGraph, type SankeyMode } from "../lib/sankey";
+import {
+  buildSankey,
+  descendantNames,
+  optionFromGraph,
+  sideGraph,
+  subgraph,
+  type SankeyGraph,
+  type SankeyMode,
+  type SankeySide,
+} from "../lib/sankey";
 import { useTimeframeStore } from "../lib/timeframe";
 import { TimeframePicker } from "../components/TimeframePicker";
 
 const MODE_STORAGE_KEY = "sankey-mode";
+const SIDE_STORAGE_KEY = "sankey-side";
 
-function loadMode(): SankeyMode {
+function loadSetting<T extends string>(
+  key: string,
+  allowed: readonly T[],
+  fallback: T,
+): T {
   try {
-    return localStorage.getItem(MODE_STORAGE_KEY) === "compact" ? "compact" : "detailed";
+    const v = localStorage.getItem(key);
+    return allowed.includes(v as T) ? (v as T) : fallback;
   } catch {
-    return "detailed";
+    return fallback;
   }
 }
 
-function saveMode(mode: SankeyMode) {
+function saveSetting(key: string, value: string) {
   try {
-    localStorage.setItem(MODE_STORAGE_KEY, mode);
+    localStorage.setItem(key, value);
   } catch {
     // storage unavailable (private window etc.) — the toggle still works for this session
   }
 }
+
+const SIDES: { value: SankeySide; label: string }[] = [
+  { value: "income", label: "Einnahmen" },
+  { value: "all", label: "Alles" },
+  { value: "expense", label: "Ausgaben" },
+];
 
 export function SankeyDiagram() {
   const { fromDate, toDate } = useTimeframeStore();
@@ -46,7 +67,12 @@ export function SankeyDiagram() {
   // the current value without needing to re-subscribe on every focus change.
   const focusKeyRef = useRef<string | null>(null);
   const [focus, setFocus] = useState<{ key: string; display: string } | null>(null);
-  const [mode, setMode] = useState<SankeyMode>(loadMode);
+  const [mode, setMode] = useState<SankeyMode>(() =>
+    loadSetting(MODE_STORAGE_KEY, ["compact", "detailed"], "detailed"),
+  );
+  const [side, setSide] = useState<SankeySide>(() =>
+    loadSetting(SIDE_STORAGE_KEY, ["all", "income", "expense"], "all"),
+  );
   // Same trick as focusKeyRef: the click handler renders with whatever mode is current.
   const modeRef = useRef<SankeyMode>(mode);
   modeRef.current = mode;
@@ -65,9 +91,26 @@ export function SankeyDiagram() {
 
   const changeMode = (next: SankeyMode) => {
     setMode(next);
-    saveMode(next);
+    saveSetting(MODE_STORAGE_KEY, next);
     modeRef.current = next;
     if (shownGraphRef.current) renderGraph(shownGraphRef.current);
+  };
+
+  // graphRef holds the side-filtered graph (drill-down works within it), so a
+  // side change rebuilds it from the full data and drops any focus.
+  const fullGraphRef = useRef<SankeyGraph | null>(null);
+  const applySide = (next: SankeySide) => {
+    if (!fullGraphRef.current) return;
+    const graph = sideGraph(fullGraphRef.current, next);
+    graphRef.current = graph;
+    focusKeyRef.current = null;
+    setFocus(null);
+    renderGraph(graph);
+  };
+  const changeSide = (next: SankeySide) => {
+    setSide(next);
+    saveSetting(SIDE_STORAGE_KEY, next);
+    applySide(next);
   };
 
   useEffect(() => {
@@ -107,15 +150,13 @@ export function SankeyDiagram() {
     if (!chartRef.current || !data) return;
     if (data.length === 0) {
       chartRef.current.clear();
+      fullGraphRef.current = null;
       graphRef.current = null;
       shownGraphRef.current = null;
       return;
     }
-    const graph = buildSankey(data);
-    graphRef.current = graph;
-    focusKeyRef.current = null;
-    setFocus(null);
-    renderGraph(graph);
+    fullGraphRef.current = buildSankey(data);
+    applySide(side);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
 
@@ -129,21 +170,34 @@ export function SankeyDiagram() {
     <div>
       <h2>Sankey-Diagramm</h2>
       <TimeframePicker />
-      <div className="sankey-mode" role="group" aria-label="Ansicht">
-        <button
-          onClick={() => changeMode("compact")}
-          aria-pressed={mode === "compact"}
-          title="Gesamtansicht mit begrenzter Höhe"
-        >
-          Kompakt
-        </button>
-        <button
-          onClick={() => changeMode("detailed")}
-          aria-pressed={mode === "detailed"}
-          title="Höhe wächst mit der Anzahl Einträge, alle Beschriftungen sichtbar"
-        >
-          Ausführlich
-        </button>
+      <div className="sankey-toolbar">
+        <div className="sankey-mode" role="group" aria-label="Seite">
+          {SIDES.map((s) => (
+            <button
+              key={s.value}
+              onClick={() => changeSide(s.value)}
+              aria-pressed={side === s.value}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+        <div className="sankey-mode" role="group" aria-label="Ansicht">
+          <button
+            onClick={() => changeMode("compact")}
+            aria-pressed={mode === "compact"}
+            title="Gesamtansicht mit begrenzter Höhe"
+          >
+            Kompakt
+          </button>
+          <button
+            onClick={() => changeMode("detailed")}
+            aria-pressed={mode === "detailed"}
+            title="Höhe wächst mit der Anzahl Einträge, alle Beschriftungen sichtbar"
+          >
+            Ausführlich
+          </button>
+        </div>
       </div>
       {isLoading && <div>Lade...</div>}
       {error && <div>Fehler: {String(error)}</div>}
@@ -155,7 +209,9 @@ export function SankeyDiagram() {
       )}
       <div className="sankey-card">
         {data && data.length === 0 && (
-          <div className="sankey-empty">Keine Buchungen im gewählten Zeitraum.</div>
+          <div className="sankey-empty">
+            Keine Buchungen im gewählten Zeitraum.
+          </div>
         )}
         <div ref={containerRef} className="sankey-chart" />
       </div>

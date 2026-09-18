@@ -302,6 +302,29 @@ export function subgraph(graph: SankeyGraph, names: Set<string>): SankeyGraph {
   };
 }
 
+export type SankeySide = "all" | "income" | "expense";
+
+/**
+ * Restricts the graph to one side of the Budget hub. The hub always stays so
+ * the remaining chains still converge on something; surplus counts as the
+ * expense side (it is where the money goes). Income-only puts the hub at the
+ * right edge, so its label flips to the left to stay inside the canvas.
+ */
+export function sideGraph(graph: SankeyGraph, side: SankeySide): SankeyGraph {
+  if (side === "all") return graph;
+  const prefix = side === "income" ? "in:" : "out:";
+  const keep = new Set(
+    graph.nodes
+      .filter((n) => n.name === "budget" || n.name.startsWith(prefix) || (side === "expense" && n.name === "surplus"))
+      .map((n) => n.name)
+  );
+  const sub = subgraph(graph, keep);
+  if (side === "income") {
+    sub.nodes = sub.nodes.map((n) => (n.name === "budget" ? { ...n, label: { position: "left" } } : n));
+  }
+  return sub;
+}
+
 export interface SankeyChart {
   option: EChartsOption;
   height: number;
@@ -322,7 +345,7 @@ const MIN_HEIGHT = 560;
 /** Compact mode keeps the whole diagram in view: the canvas stops growing here
  * and nodes are squeezed with a smaller gap instead, so dense columns overlap
  * their labels — the trade-off for an at-a-glance overview. */
-export const COMPACT_MAX_HEIGHT = 1600;
+export const COMPACT_MAX_HEIGHT = 1800;
 const COMPACT_ROW_PX = 24;
 
 export type SankeyMode = "compact" | "detailed";
@@ -337,7 +360,7 @@ export function chartHeight(maxColumn: number, mode: SankeyMode): number {
  * Detailed mode grows the canvas instead and can afford one steady gap. */
 export function nodeGapFor(maxColumn: number, mode: SankeyMode): number {
   if (mode === "detailed") return 8;
-  return maxColumn > 30 ? 6 : maxColumn > 18 ? 10 : 16;
+  return maxColumn > 30 ? 8 : maxColumn > 18 ? 12 : 18;
 }
 
 export function optionFromGraph(graph: SankeyGraph, mode: SankeyMode = "detailed"): SankeyChart {
