@@ -134,3 +134,12 @@ export function mergeSeries(
 export function defaultSelection(periods: SalaryPeriod[]): string[] {
   return periods.slice(0, DEFAULT_SELECTED).map((p) => p.id);
 }
+
+/**
+ * Latest day with any booking, or `fallback` when there are none. The open
+ * period ends here rather than at today, so days not yet imported don't show
+ * up as a flat "no spending" tail.
+ */
+export function lastBookingDay(daily: DailyTotal[], fallback: string): string {
+  return daily.reduce<string | null>((max, d) => (max === null || d.day > max ? d.day : max), null) ?? fallback;
+}

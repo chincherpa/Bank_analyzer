@@ -12,6 +12,7 @@ import {
   mergeSeries,
   defaultSelection,
   addDays,
+  lastBookingDay,
 } from "../lib/salaryPeriods";
 
 function todayIso(): string {
@@ -45,14 +46,16 @@ export function SalaryPeriodChart({ colors }: { colors: string[] }) {
     queryKey: ["transactions", "salary-periods"],
     queryFn: () => getTransactions({ recipientExact: SALARY_RULE.recipient }),
   });
-  const periods = useMemo(() => (salaryTx ? findSalaryPeriods(salaryTx, today) : []), [salaryTx, today]);
-  const oldestStart = periods.length > 0 ? periods[periods.length - 1].startDay : null;
-
   const { data: daily } = useQuery({
-    queryKey: ["transactions", "salary-daily", oldestStart, today],
-    queryFn: () => getDailyTotals({ fromDate: oldestStart!, toDate: today }),
-    enabled: oldestStart !== null,
+    queryKey: ["transactions", "salary-daily", today],
+    queryFn: () => getDailyTotals({ fromDate: "2000-01-01", toDate: today }),
   });
+  // The open period ends at the last imported booking, not at today. Periods
+  // wait for both queries so lines never render as a flat 0 while loading.
+  const periods = useMemo(
+    () => (salaryTx && daily ? findSalaryPeriods(salaryTx, lastBookingDay(daily, today)) : []),
+    [salaryTx, daily, today]
+  );
 
   const [userSelection, setUserSelection] = useState<Selection | null>(null);
   const selection = userSelection ?? initialSelection(periods);
@@ -75,7 +78,7 @@ export function SalaryPeriodChart({ colors }: { colors: string[] }) {
     setUserSelection(next);
   };
 
-  if (salaryTx && periods.length === 0) {
+  if (salaryTx && daily && periods.length === 0) {
     return (
       <>
         <h3>Gehaltsperioden</h3>

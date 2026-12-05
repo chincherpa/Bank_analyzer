@@ -1,5 +1,5 @@
 import { describe, test, expect } from "vitest";
-import { findSalaryPeriods, periodSeries, mergeSeries, defaultSelection, SalaryPeriod } from "./salaryPeriods";
+import { findSalaryPeriods, periodSeries, mergeSeries, defaultSelection, lastBookingDay, SalaryPeriod } from "./salaryPeriods";
 
 function tx(bookingDay: string, amountCents: number, purpose: string, recipientClean: string | null = "Bertrandt") {
   return { bookingDay, amountCents, purpose, recipientClean };
@@ -149,5 +149,24 @@ describe("defaultSelection", () => {
     const six = ["f", "e", "d", "c", "b", "a"].map((id) => period(id, id, { id }));
     expect(defaultSelection(six)).toEqual(["f", "e", "d", "c"]);
     expect(defaultSelection(six.slice(0, 2))).toEqual(["f", "e"]);
+  });
+});
+
+describe("lastBookingDay", () => {
+  test("returns the latest day with bookings so the open period stops where imported data ends", () => {
+    expect(
+      lastBookingDay(
+        [
+          { day: "2026-10-28", netCents: 324481 },
+          { day: "2026-11-23", netCents: -500 },
+          { day: "2026-11-02", netCents: -900 },
+        ],
+        "2026-12-05"
+      )
+    ).toBe("2026-11-23");
+  });
+
+  test("falls back when there are no bookings", () => {
+    expect(lastBookingDay([], "2026-12-05")).toBe("2026-12-05");
   });
 });
