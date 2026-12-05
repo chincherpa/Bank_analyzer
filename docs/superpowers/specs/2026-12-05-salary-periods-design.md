@@ -53,7 +53,7 @@ Gehaltsperioden
 
 - Platzierung: direkt unter „Einnahmen/Ausgaben pro Monat“.
 - Unabhängig vom TimeframePicker — Perioden werden explizit gewählt.
-- Auswahl: Chip-Leiste, neueste zuerst. Label = Monat/Jahr des Gehaltseingangs; Tooltip auf Chip zeigt Datumsspanne + Gehaltsbetrag.
+- Auswahl: Chip-Leiste, neueste zuerst. Label = Datumsspanne „29.07.–26.08.26“ (Nachtrag: Monatslabel war missverständlich); Tooltip auf Chip zeigt Gehaltsbetrag.
 - Standard: laufende Periode + die 3 vorherigen. Maximal 8 gleichzeitig (Palette `COLORS` aus Dashboard), weitere Chips dann deaktiviert.
 - Laufende Periode gestrichelt.
 - Sonderzahlung (Gehalt > 1,3 × Median aller Gehälter, z. B. Urlaubs-/Weihnachtsgeld) mit ★ am Chip markiert.

@@ -33,8 +33,6 @@ const SPECIAL_PAYMENT_FACTOR = 1.3;
 export const MAX_SELECTED = 8;
 const DEFAULT_SELECTED = 4;
 
-const MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
-
 export interface SalaryPeriod {
   /** Same as `startDay`. */
   id: string;
@@ -46,7 +44,7 @@ export interface SalaryPeriod {
   isSpecialPayment: boolean;
   /** The newest period, still running until `today`. */
   isOpen: boolean;
-  /** e.g. "Okt 26". */
+  /** Date span, e.g. "29.07.–26.08.26". */
   label: string;
 }
 
@@ -73,9 +71,12 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-function labelFor(iso: string): string {
-  const [y, m] = iso.split("-");
-  return `${MONTHS[Number(m) - 1]} ${y.slice(2)}`;
+/** "29.07.–26.08.26"; both years shown when the period crosses New Year ("23.12.25–27.01.26"). */
+function labelFor(startDay: string, endDay: string): string {
+  const [sy, sm, sd] = startDay.split("-");
+  const [ey, em, ed] = endDay.split("-");
+  const start = sy === ey ? `${sd}.${sm}.` : `${sd}.${sm}.${sy.slice(2)}`;
+  return `${start}–${ed}.${em}.${ey.slice(2)}`;
 }
 
 /**
@@ -108,14 +109,15 @@ export function findSalaryPeriods(txs: SalaryTx[], today: string): SalaryPeriod[
   const periods = days.map((startDay, i): SalaryPeriod => {
     const isOpen = i === days.length - 1;
     const salaryCents = byDay.get(startDay)!;
+    const endDay = isOpen ? today : addDays(days[i + 1], -1);
     return {
       id: startDay,
       startDay,
-      endDay: isOpen ? today : addDays(days[i + 1], -1),
+      endDay,
       salaryCents,
       isSpecialPayment: salaryCents > threshold,
       isOpen,
-      label: labelFor(startDay),
+      label: labelFor(startDay, endDay),
     };
   });
   return periods.reverse();

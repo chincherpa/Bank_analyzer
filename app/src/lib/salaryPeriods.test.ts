@@ -32,13 +32,13 @@ describe("findSalaryPeriods", () => {
       endDay: "2026-09-10",
       salaryCents: 351027,
       isOpen: true,
-      label: "Aug 26",
+      label: "27.08.–10.09.26",
     });
     expect(periods[1]).toMatchObject({
       startDay: "2026-07-29",
       endDay: "2026-08-26",
       isOpen: false,
-      label: "Jul 26",
+      label: "29.07.–26.08.26",
     });
   });
 
@@ -119,6 +119,14 @@ describe("findSalaryPeriods", () => {
       "2026-08-10"
     );
     expect(periods.filter((p) => p.isSpecialPayment).map((p) => p.startDay)).toEqual(["2026-06-29"]);
+  });
+
+  test("label spans both years when the period crosses New Year", () => {
+    const periods = findSalaryPeriods(
+      [tx("2025-12-23", 366771, SALARY), tx("2026-01-28", 351190, SALARY)],
+      "2026-02-10"
+    );
+    expect(periods.map((p) => p.label)).toEqual(["28.01.–10.02.26", "23.12.25–27.01.26"]);
   });
 
   test("returns empty list without salary bookings", () => {

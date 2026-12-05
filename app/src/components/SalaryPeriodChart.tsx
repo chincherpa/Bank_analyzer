@@ -102,7 +102,7 @@ export function SalaryPeriodChart({ colors }: { colors: string[] }) {
               className="period-chip"
               aria-pressed={pressed}
               disabled={!pressed && selectedCount >= MAX_SELECTED}
-              title={`${germanDate(p.startDay)} – ${germanDate(p.endDay)} · Gehalt ${formatCents(p.salaryCents)}`}
+              title={`Gehalt ${formatCents(p.salaryCents)}`}
               style={pressed ? { borderColor: colors[selection[p.id] % colors.length] } : undefined}
               onClick={() => toggle(p.id)}
             >
