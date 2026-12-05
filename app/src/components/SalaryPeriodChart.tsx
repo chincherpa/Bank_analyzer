@@ -26,6 +26,46 @@ function germanDate(iso: string): string {
   return `${d}.${m}.${y}`;
 }
 
+interface TooltipItem {
+  dataKey?: unknown;
+  value?: unknown;
+  color?: string;
+  payload?: { dayIndex?: number };
+}
+
+/** Dark tooltip: "Tag n", then per line the calendar date, amount and period span. */
+function PeriodTooltip({
+  active,
+  payload,
+  label,
+  byId,
+}: {
+  active?: boolean;
+  payload?: readonly TooltipItem[];
+  label?: unknown;
+  byId: Map<string, SalaryPeriod>;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  return (
+    <div className="period-tooltip">
+      <div className="period-tooltip-day">Tag {String(label)}</div>
+      {payload.map((item) => {
+        const period = byId.get(String(item.dataKey));
+        if (!period) return null;
+        const date = germanDate(addDays(period.startDay, Number(item.payload?.dayIndex ?? label)));
+        return (
+          <div key={period.id} className="period-tooltip-row">
+            <span className="period-tooltip-swatch" style={{ background: item.color }} />
+            <strong>{date}</strong>
+            <span className="period-tooltip-amount">{formatCents(Number(item.value))}</span>
+            <span className="period-tooltip-span">{period.label}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Selected period id → index into `colors`; a new selection takes the first free color. */
 type Selection = Record<string, number>;
 
@@ -123,12 +163,9 @@ export function SalaryPeriodChart({ colors }: { colors: string[] }) {
           <YAxis stroke="#a8adb8" tickFormatter={(v) => formatCents(v)} width={90} />
           <ReferenceLine y={0} stroke="#a8adb8" strokeWidth={1.5} />
           <Tooltip
-            labelFormatter={(dayIndex) => `Tag ${dayIndex}`}
-            formatter={(value, name, item) => {
-              const period = byId.get(String(item.dataKey));
-              const date = period ? ` · ${germanDate(addDays(period.startDay, Number(item.payload.dayIndex)))}` : "";
-              return [formatCents(Number(value)), `${name}${date}`];
-            }}
+            content={(props) => (
+              <PeriodTooltip active={props.active} payload={props.payload} label={props.label} byId={byId} />
+            )}
           />
           <Legend verticalAlign="top" />
           {selectedPeriods.map((p) => (
