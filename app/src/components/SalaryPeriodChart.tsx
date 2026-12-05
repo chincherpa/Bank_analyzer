@@ -34,8 +34,8 @@ function initialSelection(periods: SalaryPeriod[]): Selection {
 }
 
 /**
- * Overlays the selected salary periods (Bertrandt payday to the day before the
- * next one) as running totals over "days since payday".
+ * Overlays the selected salary periods (payday to the day before the next
+ * one, see SALARY_RULE) as running totals over "days since payday".
  */
 export function SalaryPeriodChart({ colors }: { colors: string[] }) {
   const today = todayIso();
@@ -44,7 +44,8 @@ export function SalaryPeriodChart({ colors }: { colors: string[] }) {
   // invalidates transaction data (import, edits, deletes).
   const { data: salaryTx } = useQuery({
     queryKey: ["transactions", "salary-periods"],
-    queryFn: () => getTransactions({ recipientExact: SALARY_RULE.recipient }),
+    queryFn: async () =>
+      (await Promise.all(SALARY_RULE.recipients.map((r) => getTransactions({ recipientExact: r })))).flat(),
   });
   const { data: daily } = useQuery({
     queryKey: ["transactions", "salary-daily", today],
@@ -82,7 +83,7 @@ export function SalaryPeriodChart({ colors }: { colors: string[] }) {
     return (
       <>
         <h3>Gehaltsperioden</h3>
-        <p>Kein Gehaltseingang ({SALARY_RULE.recipient}, „{SALARY_RULE.purposeIncludes}“) gefunden.</p>
+        <p>Kein Gehaltseingang ({SALARY_RULE.recipients.join(", ")}, „{SALARY_RULE.purposeIncludes}“) gefunden.</p>
       </>
     );
   }

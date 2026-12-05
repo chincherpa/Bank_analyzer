@@ -52,10 +52,50 @@ describe("findSalaryPeriods", () => {
 
   test("negative Bertrandt booking and other recipients are ignored", () => {
     const periods = findSalaryPeriods(
-      [...base, tx("2026-08-10", -351027, SALARY), tx("2026-08-15", 77700, "Lohn/Gehalt Kindergeld", "Familienkasse")],
+      [
+        ...base,
+        tx("2026-08-10", -351027, SALARY),
+        tx("2026-08-15", 77700, "Lohn/Gehalt Kindergeld", "Familienkasse"),
+        tx("2026-08-17", 10800, "Lohn/Gehalt", "greenflags"),
+      ],
       "2026-09-10"
     );
     expect(periods.map((p) => p.startDay)).toEqual(["2026-08-27", "2026-07-29"]);
+  });
+
+  test("salaries from earlier employers (VAIVA, ASTech) start periods too", () => {
+    const periods = findSalaryPeriods(
+      [
+        tx("2022-05-30", 355000, SALARY, "ASTech GmbH"),
+        tx("2022-06-29", 297700, SALARY, "VAIVA GmbH"),
+        tx("2022-07-28", 297700, SALARY, "VAIVA GmbH"),
+      ],
+      "2022-08-10"
+    );
+    expect(periods.map((p) => p.startDay)).toEqual(["2022-07-28", "2022-06-29", "2022-05-30"]);
+    expect(periods[2].endDay).toBe("2022-06-28");
+  });
+
+  test("salary days at most 3 days apart merge into one period starting at the first", () => {
+    const periods = findSalaryPeriods(
+      [
+        tx("2022-09-28", 297700, SALARY, "VAIVA GmbH"),
+        tx("2022-10-27", 297700, SALARY, "VAIVA GmbH"),
+        tx("2022-10-30", 351027, SALARY),
+      ],
+      "2022-11-10"
+    );
+    expect(periods.map((p) => p.startDay)).toEqual(["2022-10-27", "2022-09-28"]);
+    expect(periods[0].salaryCents).toBe(297700 + 351027);
+    expect(periods[1].endDay).toBe("2022-10-26");
+  });
+
+  test("salary days 4 days apart stay separate periods", () => {
+    const periods = findSalaryPeriods(
+      [tx("2022-10-27", 297700, SALARY, "VAIVA GmbH"), tx("2022-10-31", 351027, SALARY)],
+      "2022-11-10"
+    );
+    expect(periods.map((p) => p.startDay)).toEqual(["2022-10-31", "2022-10-27"]);
   });
 
   test("two salary bookings on the same day form one period with summed salary", () => {

@@ -21,9 +21,11 @@ Kalendermonate passen schlecht zum echten Geldfluss: Gehalt kommt zwischen 23. u
 
 ## Periodenbildung
 
-- Gehaltseingang = Transaktion mit `recipientClean === "Bertrandt"`, `amountCents > 0` **und** `purpose` enthält `"Lohn/Gehalt"`.
+- Gehaltseingang = Transaktion mit `recipientClean` in `["Bertrandt", "VAIVA GmbH", "ASTech GmbH"]`, `amountCents > 0` **und** `purpose` enthält `"Lohn/Gehalt"`. (Nachtrag nach Review: 2022 kam Gehalt von VAIVA/ASTech; nur Bertrandt ergab eine 183-Tage-Periode. „greenflags“-Kleinbeträge zählen nicht.)
+- Gehaltstage höchstens 3 Tage nach dem ersten Gehaltstag einer Periode werden zusammengefasst (Arbeitgeberwechsel VAIVA 27.10.2022 → Bertrandt 28.10.2022).
   - Grund: Bertrandt überweist auch Reisekosten-Erstattungen (z. B. 06.10.2025 73,80 €, 13.03.2026 335,51 €). Die starten keine Periode, sondern zählen als normale Einnahme in der laufenden Periode.
-- Regel als exportierte Konstante in `lib/salaryPeriods.ts` (Empfänger + Vwz-Muster) — bei Jobwechsel eine Zeile.
+- Regel als exportierte Konstante in `lib/salaryPeriods.ts` (Arbeitgeber-Liste + Vwz-Muster) — bei Jobwechsel eine Zeile.
+- Offene Periode endet am letzten importierten Buchungstag, nicht heute (Nachtrag nach Review).
 - Periode i = `[Gehaltstag_i, Gehaltstag_{i+1} − 1 Tag]`. Letzte Periode läuft bis heute (unvollständig).
 - Vor dem ersten Gehaltseingang: keine Periode.
 
