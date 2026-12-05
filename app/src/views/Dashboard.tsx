@@ -23,6 +23,7 @@ import { buildInsights, MAX_INSIGHTS } from "../lib/insights";
 import { reconstruct, monthEndForecast } from "../lib/balance";
 import { parseEuro } from "../lib/matchRule";
 import { BudgetProgressBar } from "./Budgets";
+import { SalaryPeriodChart } from "../components/SalaryPeriodChart";
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -337,6 +338,8 @@ export function Dashboard() {
           <Bar dataKey="expenseCents" fill="#fc8181" name="Ausgaben" cursor="pointer" />
         </BarChart>
       </ResponsiveContainer>
+
+      <SalaryPeriodChart colors={COLORS} />
 
       <div style={{ display: "flex", gap: "2rem", marginTop: "1.5rem" }}>
         <div style={{ flex: 1 }}>

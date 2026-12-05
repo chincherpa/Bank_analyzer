@@ -53,7 +53,7 @@ function isoToUtc(iso: string): number {
   return Date.UTC(y, m - 1, d);
 }
 
-function addDays(iso: string, days: number): string {
+export function addDays(iso: string, days: number): string {
   return new Date(isoToUtc(iso) + days * 86_400_000).toISOString().slice(0, 10);
 }
 

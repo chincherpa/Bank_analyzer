@@ -217,3 +217,9 @@ tr.row-income:hover { background: rgba(57, 255, 20, 0.28); }
 }
 .palette-result-item:hover { background: #21242c; }
 .result-label { display: block; }
+
+/* Gehaltsperioden-Chart: Auswahl-Chips */
+.period-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.75rem; max-height: 5.5rem; overflow-y: auto; }
+.period-chip { padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.8rem; opacity: 0.7; }
+.period-chip[aria-pressed="true"] { opacity: 1; border-width: 2px; font-weight: 600; }
+.period-chip:disabled { opacity: 0.35; }
