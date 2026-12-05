@@ -40,6 +40,9 @@ pub struct ParseOutcome {
     pub skipped: Vec<(usize, String)>,
 }
 
+/// Rows with this recipient name are dropped silently on import.
+const IGNORED_RECIPIENT: &str = "Kartenzahlung/-en";
+
 pub fn parse_raw_export(path: &Path) -> Result<ParseOutcome, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Datei konnte nicht gelesen werden: {e}"))?;
     let (decoded, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
@@ -137,6 +140,10 @@ pub fn parse_raw_export(path: &Path) -> Result<ParseOutcome, String> {
         let betrag_raw = get(&rec, i_betrag);
         let empfaenger = get(&rec, i_empfaenger);
 
+        if empfaenger == IGNORED_RECIPIENT {
+            continue;
+        }
+
         if datum_raw.is_empty() || betrag_raw.is_empty() {
             skipped.push((line_no, "Datum oder Betrag fehlt".to_string()));
             continue;
@@ -216,7 +223,7 @@ mod tests {
     /// on the source file's own encoding (git/editors can mangle raw bytes).
     fn write_fixture(dir: &std::path::Path) -> std::path::PathBuf {
         let header = "Kontonummer;Datum/Zeit;Buchungstag;Wertstellung;Soll/Haben;Buchungsschl\u{fc}ssel;Buchungsart;Empf\u{e4}nger/Auftraggeber Name;Empf\u{e4}nger/Auftraggeber IBAN;Empf\u{e4}nger/Auftraggeber BIC;Glaeubiger-ID;Mandatsreferenz;Mandatsdatum;Vwz.0;Vwz.1;Vwz.2;Vwz.3;Vwz.4;Vwz.5;Vwz.6;Vwz.7;Vwz.8;Vwz.9;Vwz.10;Vwz.11;Vwz.12;Vwz.13;Vwz.14;Vwz.15;Vwz.16;Vwz.17;End-to-End-Identifikation\r\n";
-        let row1 = "1242348989;31.03.2025 17:02;31.03.2025;;-64,07;;Kartenzahlung/-en;Kartenzahlung/-en;;;;;;EC 54503729 310325170130P03;;;;;;;;;;;;;;;;;;\r\n";
+        let row1 = "1242348989;31.03.2025 17:02;31.03.2025;;-64,07;;Kartenzahlung;REWE Markt;;;;;;EC 54503729 310325170130P03;;;;;;;;;;;;;;;;;;\r\n";
         let row2 = "1242348989;01.04.2025 01:30;01.04.2025;01.04.2025;-39,42;20200;Lastschrift;STUTTGARTER STRASSENBAHNEN AG;DE12600501010002691008;SOLADEST600;DE98SSB00000246719;31927855-2;21.02.2023;HOKEMA,FLORA;;;;;;;;;;;;;;;;;;\r\n";
         let content = format!("{header}{row1}{row2}");
         let (encoded, _, _) = encoding_rs::WINDOWS_1252.encode(&content);
@@ -239,7 +246,7 @@ mod tests {
         let row1 = &outcome.rows[0];
         assert_eq!(row1.account_number, "1242348989");
         assert_eq!(row1.amount_cents, -6407);
-        assert_eq!(row1.recipient_raw, "Kartenzahlung/-en");
+        assert_eq!(row1.recipient_raw, "REWE Markt");
         assert_eq!(row1.booking_day, "2025-03-31");
         assert_eq!(row1.purpose, "EC 54503729 310325170130P03");
 
@@ -249,6 +256,26 @@ mod tests {
         assert_eq!(row2.mandate_ref.as_deref(), Some("31927855-2"));
         assert_eq!(row2.value_date.as_deref(), Some("2025-04-01"));
         assert_eq!(row2.purpose, "HOKEMA,FLORA");
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn ignores_card_payment_rows() {
+        let tmp = std::env::temp_dir().join(format!("bank_analyzer_test_card_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let header = "Kontonummer;Datum/Zeit;Buchungstag;Wertstellung;Soll/Haben;Buchungsschl\u{fc}ssel;Buchungsart;Empf\u{e4}nger/Auftraggeber Name;Empf\u{e4}nger/Auftraggeber IBAN;Empf\u{e4}nger/Auftraggeber BIC;Glaeubiger-ID;Mandatsreferenz;Mandatsdatum;Vwz.0;End-to-End-Identifikation\r\n";
+        let card_row = "1242348989;31.03.2025 17:02;31.03.2025;;-64,07;;Kartenzahlung/-en;Kartenzahlung/-en;;;;;;EC 54503729;\r\n";
+        let other_row = "1242348989;01.04.2025 09:00;01.04.2025;01.04.2025;62,90;22020;Gutschrift;Test2;;;;;;y;\r\n";
+        let content = format!("{header}{card_row}{other_row}");
+        let (encoded, _, _) = encoding_rs::WINDOWS_1252.encode(&content);
+        let path = tmp.join("card.csv");
+        std::fs::write(&path, &encoded).unwrap();
+
+        let outcome = parse_raw_export(&path).unwrap();
+        assert_eq!(outcome.rows.len(), 1);
+        assert!(outcome.skipped.is_empty());
+        assert_eq!(outcome.rows[0].recipient_raw, "Test2");
 
         std::fs::remove_dir_all(&tmp).ok();
     }
