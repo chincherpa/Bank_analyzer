@@ -288,6 +288,9 @@ export interface DailyTotal {
 export const getDailyTotals = (filter: { fromDate?: string; toDate?: string }) =>
   invoke<DailyTotal[]>("get_daily_totals", { filter });
 
+/** Recipient (clean, else raw) → first booking day over the whole history. */
+export const getRecipientFirstSeen = () => invoke<Record<string, string>>("get_recipient_first_seen");
+
 export const getReviewCount = () => invoke<number>("get_review_count");
 
 export interface BackupInfo {

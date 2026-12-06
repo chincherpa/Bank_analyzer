@@ -988,6 +988,25 @@ fn get_daily_totals_impl(conn: &rusqlite::Connection, filter: &StatsFilter) -> R
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
+/// First booking day per recipient over the whole history (key =
+/// `recipient_clean`, falling back to `recipient_raw` like everywhere else).
+/// Lets the insights feed tell a genuinely new recipient from a regular one.
+#[tauri::command]
+pub fn get_recipient_first_seen(state: State<AppState>) -> Result<std::collections::HashMap<String, String>, String> {
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    get_recipient_first_seen_impl(&conn)
+}
+
+fn get_recipient_first_seen_impl(conn: &rusqlite::Connection) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut stmt = conn
+        .prepare("SELECT COALESCE(recipient_clean, recipient_raw), MIN(booking_day) FROM transactions GROUP BY 1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn list_import_batches(state: State<AppState>) -> Result<Vec<crate::models::ImportBatch>, String> {
     let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1371,6 +1390,26 @@ mod tests {
         let buckets = get_monthly_category_totals_impl(&conn, &filter).unwrap();
         assert_eq!(buckets.len(), 1);
         assert_eq!(buckets[0].year_month, "2026-08");
+    }
+
+    #[test]
+    fn get_recipient_first_seen_returns_earliest_day_per_recipient() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        let mut early = sample_tx("fs-1");
+        early.recipient_clean = Some("Rewe".into());
+        early.booking_day = "2020-01-05".into();
+        db::insert_transaction(&conn, &early).unwrap();
+        let mut late = sample_tx("fs-2");
+        late.recipient_clean = Some("Rewe".into());
+        late.booking_day = "2026-08-01".into();
+        db::insert_transaction(&conn, &late).unwrap();
+        let mut raw_only = sample_tx("fs-3");
+        raw_only.booking_day = "2026-07-01".into();
+        db::insert_transaction(&conn, &raw_only).unwrap();
+
+        let first = get_recipient_first_seen_impl(&conn).unwrap();
+        assert_eq!(first.get("Rewe").map(String::as_str), Some("2020-01-05"));
+        assert_eq!(first.get("Karlshoehe/Olgastr.120/Stuttgart/DE").map(String::as_str), Some("2026-07-01"));
     }
 
     #[test]
