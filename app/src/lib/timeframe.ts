@@ -1,10 +1,24 @@
 import { create } from "zustand";
 
-function isoDate(d: Date): string {
+export function isoDate(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+/**
+ * Today's date in the user's local time zone. Deliberately not
+ * `new Date().toISOString()`, which is UTC: between midnight and 01:00/02:00
+ * in Germany that still returns yesterday.
+ */
+export function todayIso(now: Date = new Date()): string {
+  return isoDate(now);
+}
+
+/** Local calendar date `days` days before `now` (DST-safe: steps calendar days, not 24h blocks). */
+export function daysAgoIso(days: number, now: Date = new Date()): string {
+  return isoDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days));
 }
 
 function parseIsoDate(iso: string): { year: number; month: number; day: number } {

@@ -35,12 +35,17 @@ pub struct NewTransaction {
 
 pub fn open(path: &Path) -> Result<Connection> {
     let existing_database = path.exists();
-    let conn = Connection::open(path)?;
+    let mut conn = Connection::open(path)?;
     if existing_database && needs_migration(&conn)? {
-        backup_database(path)?;
+        backup_database(&conn, path, BackupKind::PreMigration)?;
     }
-    conn.execute_batch(include_str!("schema.sql"))?;
-    migrate(&conn)?;
+    // Schema + migrations run atomically: a failure halfway through (e.g. while
+    // re-hashing thousands of rows) must not leave a half-migrated database.
+    // One transaction is also orders of magnitude faster than per-row autocommit.
+    let tx = conn.transaction()?;
+    tx.execute_batch(include_str!("schema.sql"))?;
+    migrate(&tx)?;
+    tx.commit()?;
     Ok(conn)
 }
 
@@ -77,27 +82,110 @@ fn needs_migration(conn: &Connection) -> Result<bool> {
     let has_budgets: bool = conn
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'budgets'")?
         .exists([])?;
-    Ok(!has_note || dedup_hash_version.as_deref() != Some("2") || !has_match_rules || !has_budgets)
+    let has_filter_presets: bool = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'filter_presets'")?
+        .exists([])?;
+    Ok(!has_note
+        || dedup_hash_version.as_deref() != Some("2")
+        || !has_match_rules
+        || !has_budgets
+        || !has_filter_presets)
 }
 
-pub fn backup_database(path: &Path) -> Result<std::path::PathBuf> {
-    // WAL checkpoint to ensure consistency before copying
-    let conn = Connection::open(path)?;
-    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-    drop(conn);
+/// Why a backup was taken — encoded as a filename suffix so `list_backups`
+/// can label it and import backups can be pruned without touching others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupKind {
+    Manual,
+    PreImport,
+    PreMigration,
+}
 
+impl BackupKind {
+    fn suffix(self) -> &'static str {
+        match self {
+            BackupKind::Manual => "",
+            BackupKind::PreImport => "-pre-import",
+            BackupKind::PreMigration => "-pre-migration",
+        }
+    }
+
+    pub fn from_file_suffix(suffix: &str) -> BackupKind {
+        if suffix.contains("pre-import") {
+            BackupKind::PreImport
+        } else if suffix.contains("pre-migration") {
+            BackupKind::PreMigration
+        } else {
+            BackupKind::Manual
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BackupKind::Manual => "manual",
+            BackupKind::PreImport => "pre-import",
+            BackupKind::PreMigration => "pre-migration",
+        }
+    }
+}
+
+/// How many automatic pre-import backups to keep; older ones are deleted.
+pub const MAX_PRE_IMPORT_BACKUPS: usize = 10;
+
+/// Writes a consistent snapshot of `conn`'s database next to `db_path`.
+///
+/// Uses `VACUUM INTO` on the live connection instead of copying the file: a
+/// plain file copy can capture a torn state if a write lands mid-copy, and it
+/// silently misses anything still sitting in a WAL file. Callers that share
+/// the connection must hold the AppState mutex for the duration.
+pub fn backup_database(conn: &Connection, db_path: &Path, kind: BackupKind) -> Result<std::path::PathBuf> {
     let timestamp = chrono::Utc::now().format(BACKUP_TIMESTAMP_FORMAT);
-    let base_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("bank_analyzer.sqlite");
-    let mut backup_path = path.with_file_name(format!("{}.backup-{}", base_name, timestamp));
+    let base_name = db_path.file_name().and_then(|name| name.to_str()).unwrap_or("bank_analyzer.sqlite");
+    let make_path = |counter: Option<u32>| {
+        let collision = counter.map(|c| format!("-{c}")).unwrap_or_default();
+        db_path.with_file_name(format!("{}.backup-{}{}{}", base_name, timestamp, collision, kind.suffix()))
+    };
     // Second granularity: a second backup within the same second must not
-    // silently overwrite the first.
+    // silently overwrite the first (VACUUM INTO also refuses existing files).
+    let mut backup_path = make_path(None);
     let mut counter = 1;
     while backup_path.exists() {
-        backup_path = path.with_file_name(format!("{}.backup-{}-{}", base_name, timestamp, counter));
+        backup_path = make_path(Some(counter));
         counter += 1;
     }
-    std::fs::copy(path, &backup_path).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    conn.execute("VACUUM INTO ?1", params![backup_path.to_string_lossy()])?;
     Ok(backup_path)
+}
+
+/// Deletes the oldest backups of `kind` so that at most `keep` remain.
+/// Returns how many files were removed. Errors deleting individual files are
+/// ignored — pruning is housekeeping and must never fail an import.
+pub fn prune_backups(db_path: &Path, kind: BackupKind, keep: usize) -> usize {
+    let (Some(dir), Some(base_name)) = (db_path.parent(), db_path.file_name()) else { return 0 };
+    let prefix = format!("{}.backup-", base_name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut matching: Vec<(chrono::NaiveDateTime, String, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let suffix = name.strip_prefix(&prefix)?;
+            if BackupKind::from_file_suffix(suffix) != kind {
+                return None;
+            }
+            let ts = parse_backup_timestamp(suffix)?;
+            Some((ts, name, entry.path()))
+        })
+        .collect();
+    if matching.len() <= keep {
+        return 0;
+    }
+    matching.sort();
+    let excess = matching.len() - keep;
+    matching
+        .into_iter()
+        .take(excess)
+        .filter(|(_, _, path)| std::fs::remove_file(path).is_ok())
+        .count()
 }
 
 const BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%d%H%M%S";
@@ -412,6 +500,20 @@ pub fn load_budgets(conn: &Connection) -> Result<Vec<Budget>> {
 pub fn upsert_budget(conn: &Connection, budget: &Budget) -> Result<i64> {
     let category_0 = budget.category_0.trim();
     let category_1 = trim_opt(&budget.category_1);
+    if category_0.is_empty() {
+        return Err(invalid("Kategorie darf nicht leer sein"));
+    }
+    if budget.monthly_cents <= 0 {
+        return Err(invalid("Budget muss groesser als 0 sein"));
+    }
+    // UNIQUE(category_0, category_1) does not catch duplicates when category_1
+    // is NULL (SQLite treats NULLs as distinct), so check with `IS` explicitly.
+    let duplicate: bool = conn
+        .prepare("SELECT 1 FROM budgets WHERE category_0 = ?1 AND category_1 IS ?2 AND id != ?3")?
+        .exists(params![category_0, category_1, budget.id])?;
+    if duplicate {
+        return Err(invalid("Fuer diese Kategorie existiert bereits ein Budget"));
+    }
     if budget.id > 0 {
         conn.execute(
             "UPDATE budgets SET category_0 = ?1, category_1 = ?2, monthly_cents = ?3, active = ?4 WHERE id = ?5",
@@ -748,6 +850,95 @@ mod tests {
         let id = upsert_budget(&conn, &sample_budget("Wohnen", None, 90000)).unwrap();
         delete_budget(&conn, id).unwrap();
         assert!(load_budgets(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn upsert_budget_rejects_duplicate_top_level_budget() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        upsert_budget(&conn, &sample_budget("Wohnen", None, 90000)).unwrap();
+        let err = upsert_budget(&conn, &sample_budget("Wohnen", None, 50000)).unwrap_err();
+        assert!(err.to_string().contains("existiert bereits"), "{err}");
+        // A sub-category budget under the same top-level category is fine.
+        upsert_budget(&conn, &sample_budget("Wohnen", Some("Strom"), 5000)).unwrap();
+        assert_eq!(load_budgets(&conn).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn upsert_budget_allows_updating_itself_and_rejects_non_positive_amounts() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let id = upsert_budget(&conn, &sample_budget("Wohnen", None, 90000)).unwrap();
+        let mut same = sample_budget("Wohnen", None, 80000);
+        same.id = id;
+        upsert_budget(&conn, &same).unwrap();
+        assert!(upsert_budget(&conn, &sample_budget("Freizeit", None, 0)).is_err());
+    }
+
+    fn temp_db_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("bank_analyzer_test_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn backup_database_writes_a_readable_snapshot() {
+        let dir = temp_db_dir("snapshot");
+        let db_path = dir.join("bank_analyzer.sqlite");
+        let conn = open(&db_path).unwrap();
+        insert_transaction(&conn, &sample_tx("hash-snap")).unwrap();
+
+        let backup = backup_database(&conn, &db_path, BackupKind::PreImport).unwrap();
+        assert!(backup.to_string_lossy().ends_with("-pre-import"));
+        let restored = Connection::open(&backup).unwrap();
+        assert_eq!(transaction_count(&restored).unwrap(), 1);
+
+        // Same second: must not collide with the first file.
+        let second = backup_database(&conn, &db_path, BackupKind::PreImport).unwrap();
+        assert_ne!(backup, second);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_backups_keeps_newest_of_one_kind_only() {
+        let dir = temp_db_dir("prune");
+        let db_path = dir.join("bank_analyzer.sqlite");
+        for i in 0..5 {
+            std::fs::write(dir.join(format!("bank_analyzer.sqlite.backup-2026010112000{i}-pre-import")), b"x").unwrap();
+        }
+        std::fs::write(dir.join("bank_analyzer.sqlite.backup-20250101120000"), b"manual").unwrap();
+
+        let removed = prune_backups(&db_path, BackupKind::PreImport, 2);
+        assert_eq!(removed, 3);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![
+                "bank_analyzer.sqlite.backup-20250101120000",
+                "bank_analyzer.sqlite.backup-20260101120003-pre-import",
+                "bank_analyzer.sqlite.backup-20260101120004-pre-import",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_kind_roundtrips_through_filename_suffix() {
+        assert_eq!(BackupKind::from_file_suffix("20260101120000"), BackupKind::Manual);
+        assert_eq!(BackupKind::from_file_suffix("20260101120000-2-pre-import"), BackupKind::PreImport);
+        assert_eq!(BackupKind::from_file_suffix("20260101120000-pre-migration"), BackupKind::PreMigration);
+        assert!(parse_backup_timestamp("20260101120000-2-pre-import").is_some());
+    }
+
+    #[test]
+    fn needs_migration_when_filter_presets_table_is_missing() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        conn.execute("DROP TABLE filter_presets", []).unwrap();
+        assert!(needs_migration(&conn).unwrap());
     }
 
     #[test]

@@ -57,6 +57,12 @@ describe("parseQuery", () => {
     ]);
   });
 
+  it("finds the calendar and year-review views", () => {
+    expect(parseQuery("kalender")[0]).toEqual({ type: "view", path: "/calendar", label: "kalender" });
+    expect(parseQuery("jahres")[0]).toEqual({ type: "view", path: "/review", label: "jahresrückblick" });
+    expect(parseQuery("wrapped")[0]).toEqual({ type: "view", path: "/review", label: "wrapped" });
+  });
+
   it("parses recipient with / prefix", () => {
     const result = parseQuery("/dm");
     expect(result).toEqual([{ type: "recipient", name: "dm", exact: false }]);

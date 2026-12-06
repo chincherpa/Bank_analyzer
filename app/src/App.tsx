@@ -13,6 +13,8 @@ import { DuplicateFinder } from "./views/DuplicateFinder";
 import { FixedCosts } from "./views/FixedCosts";
 import { Budgets } from "./views/Budgets";
 import { RecipientProfile } from "./views/RecipientProfile";
+import { Calendar } from "./views/Calendar";
+import { YearReview } from "./views/YearReview";
 import { CommandPalette } from "./components/CommandPalette";
 import "./App.css";
 
@@ -57,6 +59,8 @@ function Nav() {
       </NavLink>
       <NavLink to="/sankey">Sankey-Diagramm</NavLink>
       <NavLink to="/trends">Kategorie-Trends</NavLink>
+      <NavLink to="/calendar">Kalender</NavLink>
+      <NavLink to="/review">Jahresrückblick</NavLink>
       <NavLink to="/fixed">Fixkosten</NavLink>
       <NavLink to="/budgets">Budgets</NavLink>
       <NavLink to="/recurring">Wiederkehrend</NavLink>
@@ -106,6 +110,8 @@ function App() {
               <Route path="/categories" element={<CategoryManagement />} />
               <Route path="/duplicates" element={<DuplicateFinder />} />
               <Route path="/recipient/:name" element={<RecipientProfile />} />
+              <Route path="/calendar" element={<Calendar />} />
+              <Route path="/review" element={<YearReview />} />
             </Routes>
           </main>
         </div>

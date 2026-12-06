@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from "recharts";
 import { getDashboardStats, getTransactions } from "../lib/api";
 import { formatCents, formatDate } from "../lib/format";
-import { useTimeframeStore } from "../lib/timeframe";
+import { useTimeframeStore, todayIso } from "../lib/timeframe";
 import { TimeframePicker } from "../components/TimeframePicker";
 import {
   buildFixedCostGroups,
@@ -37,9 +37,6 @@ interface Row extends FixedCostGroup {
   periodCents: number;
 }
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 function signed(cents: number): string {
   return `${cents > 0 ? "+" : ""}${formatCents(cents)}`;

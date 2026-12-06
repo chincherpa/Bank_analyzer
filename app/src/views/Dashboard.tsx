@@ -11,10 +11,11 @@ import {
   getBalanceAnchor,
   setBalanceAnchor,
   getDailyTotals,
+  getRecipientFirstSeen,
   BalanceAnchor,
 } from "../lib/api";
 import { formatCents } from "../lib/format";
-import { useTimeframeStore, previousYearRange, shiftMonths } from "../lib/timeframe";
+import { useTimeframeStore, previousYearRange, shiftMonths, todayIso, daysAgoIso } from "../lib/timeframe";
 import { TimeframePicker } from "../components/TimeframePicker";
 import { delta, formatDelta, deltaColor, DeltaDirection } from "../lib/compare";
 import { budgetStatus } from "../lib/budgets";
@@ -23,14 +24,13 @@ import { buildInsights, MAX_INSIGHTS } from "../lib/insights";
 import { reconstruct, monthEndForecast } from "../lib/balance";
 import { parseEuro } from "../lib/matchRule";
 import { BudgetProgressBar } from "./Budgets";
+import { formatRate, formatRateDelta } from "../lib/yearReview";
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+function savingsRate(stats: DashboardStats): number | null {
+  return stats.totalIncomeCents === 0 ? null : stats.netCents / stats.totalIncomeCents;
 }
 
-function daysAgoIso(days: number): string {
-  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
-}
+
 
 const COLORS = ["#5b8def", "#f6ad55", "#68d391", "#fc8181", "#b794f4", "#4fd1c5", "#f687b3", "#f6e05e"];
 
@@ -151,26 +151,39 @@ export function Dashboard() {
     queryKey: ["fixed-transactions"],
     queryFn: () => getTransactions({ fromDate: "2000-01-01", toDate: "9999-12-31", isFixed: true }),
   });
+  // One year of bookings: the last 30 days are the candidates for rule 3/5,
+  // the full year is rule 3's per-recipient baseline (so monthly rent isn't
+  // "unusual"). firstSeen tells rule 5 which recipients are genuinely new.
   const recentFrom = daysAgoIso(30);
-  const { data: recentTx } = useQuery({
-    queryKey: ["recent-transactions", recentFrom],
-    queryFn: () => getTransactions({ fromDate: recentFrom, toDate: todayIso() }),
+  const historyFrom = daysAgoIso(365);
+  const { data: historyTx } = useQuery({
+    queryKey: ["transactions", "insights-history", historyFrom],
+    queryFn: () => getTransactions({ fromDate: historyFrom, toDate: todayIso() }),
+  });
+  const recentTx = useMemo(() => historyTx?.filter((t) => t.bookingDay >= recentFrom), [historyTx, recentFrom]);
+  const { data: firstSeen } = useQuery({
+    queryKey: ["transactions", "recipient-first-seen"],
+    queryFn: getRecipientFirstSeen,
   });
   const fixedGroups = useMemo(() => buildFixedCostGroups(fixedTx ?? [], todayIso()), [fixedTx]);
   const insightBudgets = useMemo(
     () => budgetStatus(budgets ?? [], monthly24 ?? [], monthRange(todayIso().slice(0, 7)), todayIso()),
     [budgets, monthly24]
   );
+  // Wait for the baselines: without them rules 3/5 fall back to the 30-day
+  // window and would briefly flash false "neues Abo"/"ungewöhnlich" hints.
   const insights = useMemo(
     () =>
-      buildInsights({
+      !historyTx || !firstSeen ? [] : buildInsights({
         monthly: monthly24 ?? [],
         fixedGroups,
         recentTx: recentTx ?? [],
         budgets: insightBudgets,
         today: todayIso(),
+        history: historyTx,
+        firstSeen,
       }),
-    [monthly24, fixedGroups, recentTx, insightBudgets]
+    [monthly24, fixedGroups, recentTx, insightBudgets, historyTx, firstSeen]
   );
   const visibleInsights = showAllInsights ? insights : insights.slice(0, MAX_INSIGHTS);
 
@@ -266,6 +279,18 @@ export function Dashboard() {
           <div className="label">Netto</div>
           <div className="value">{formatCents(data.netCents)}</div>
           {previousData && <StatDelta current={data.netCents} previous={previousData.netCents} favorableDirection="up" />}
+        </div>
+        <div className="stat-tile">
+          <div className="label">Sparquote</div>
+          <div className="value">{formatRate(savingsRate(data))}</div>
+          {previousData && formatRateDelta(savingsRate(data), savingsRate(previousData)) && (
+            <div
+              className="stat-delta"
+              style={{ color: deltaColor((savingsRate(data) ?? 0) - (savingsRate(previousData) ?? 0), "up") }}
+            >
+              {formatRateDelta(savingsRate(data), savingsRate(previousData))}
+            </div>
+          )}
         </div>
         <div className="stat-tile">
           <div className="label">Fix vs. Variabel</div>

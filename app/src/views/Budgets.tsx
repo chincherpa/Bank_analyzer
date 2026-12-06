@@ -4,12 +4,9 @@ import { Budget, getBudgets, upsertBudget, deleteBudget, getCategoryRules, getMo
 import { budgetStatus, BudgetStatus } from "../lib/budgets";
 import { formatCents } from "../lib/format";
 import { parseEuro } from "../lib/matchRule";
-import { useTimeframeStore } from "../lib/timeframe";
+import { useTimeframeStore, todayIso } from "../lib/timeframe";
 import { TimeframePicker } from "../components/TimeframePicker";
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 /** Same euro-notation convention as lib/matchRule.ts's (unexported) `euroInput`. */
 function euroInput(cents: number): string {

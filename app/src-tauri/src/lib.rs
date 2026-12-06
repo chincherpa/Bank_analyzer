@@ -74,6 +74,7 @@ pub fn run() {
             commands::get_review_count,
             commands::create_backup,
             commands::list_backups,
+            commands::get_recipient_first_seen,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

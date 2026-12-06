@@ -71,6 +71,17 @@ export function parseQuery(input: string): PaletteIntent[] {
     recurring: "/recurring",
     duplicates: "/duplicates",
     categories: "/categories",
+    kalender: "/calendar",
+    calendar: "/calendar",
+    heatmap: "/calendar",
+    jahresrückblick: "/review",
+    "year review": "/review",
+    wrapped: "/review",
+    wiederkehrend: "/recurring",
+    duplikate: "/duplicates",
+    kategorien: "/categories",
+    transaktionen: "/transactions",
+    dashboard: "/",
   };
   // Exact or prefix match only ("fix" → fixkosten). A substring match would
   // turn recipient names like "Import Export GmbH" into navigation.

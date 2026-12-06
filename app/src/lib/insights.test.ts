@@ -99,6 +99,8 @@ function run(overrides: {
   recentTx?: Transaction[];
   budgets?: BudgetStatus[];
   today?: string;
+  history?: Transaction[];
+  firstSeen?: Record<string, string>;
 }) {
   return buildInsights({
     monthly: overrides.monthly ?? [],
@@ -106,6 +108,8 @@ function run(overrides: {
     recentTx: overrides.recentTx ?? [],
     budgets: overrides.budgets ?? [],
     today: overrides.today ?? TODAY,
+    history: overrides.history,
+    firstSeen: overrides.firstSeen,
   });
 }
 
@@ -256,6 +260,30 @@ describe("rule 3: single-transaction spike", () => {
   });
 });
 
+describe("rule 3 with a longer history baseline", () => {
+  const rent = (day: string) => tx({ recipientClean: "Vermieter", bookingDay: day, amountCents: -95000 });
+
+  test("a monthly rent payment is not unusual once its history is known", () => {
+    const recentTx = [rent("2025-07-01")];
+    // Without history the single booking hits the absolute fallback threshold.
+    expect(run({ recentTx }).filter((i) => i.kind === "recipient_spike")).toHaveLength(1);
+    const history = ["2025-03-01", "2025-04-01", "2025-05-01", "2025-06-01", "2025-07-01"].map(rent);
+    expect(run({ recentTx, history }).filter((i) => i.kind === "recipient_spike")).toHaveLength(0);
+  });
+
+  test("still flags a real outlier against the long-term median", () => {
+    const history = [
+      ...["2025-03-02", "2025-04-02", "2025-05-02", "2025-06-02"].map((d) =>
+        tx({ recipientClean: "Baumarkt", bookingDay: d, amountCents: -2000 }),
+      ),
+    ];
+    const outlier = tx({ recipientClean: "Baumarkt", bookingDay: "2025-07-10", amountCents: -40000 });
+    const hits = run({ recentTx: [outlier], history: [...history, outlier] }).filter((i) => i.kind === "recipient_spike");
+    expect(hits).toHaveLength(1);
+    expect(hits[0].amountCents).toBe(40000);
+  });
+});
+
 describe("rule 4: price change", () => {
   test("fires for a change exactly at the window boundary (inclusive)", () => {
     const changedOn = "2025-05-16"; // 60 days before TODAY (2025-07-15)
@@ -328,6 +356,26 @@ describe("rule 5: new recipient / possible subscription", () => {
       tx({ recipientClean: "Arbeitgeber", bookingDay: "2025-06-01", amountCents: 300000, direction: "Einnahme" }),
     ];
     expect(run({ recentTx }).filter((i) => i.kind === "new_recipient")).toHaveLength(0);
+  });
+});
+
+describe("rule 5 with full-history first-seen dates", () => {
+  const recentTx = [
+    tx({ recipientClean: "Rewe", bookingDay: "2025-07-01", amountCents: -4000 }),
+    tx({ recipientClean: "Rewe", bookingDay: "2025-07-08", amountCents: -3500 }),
+    tx({ recipientClean: "Neues Abo", bookingDay: "2025-06-20", amountCents: -999 }),
+    tx({ recipientClean: "Neues Abo", bookingDay: "2025-07-10", amountCents: -999 }),
+  ];
+
+  test("a regular shop is not a new subscription just because recentTx is short", () => {
+    const firstSeen = { Rewe: "2016-03-01", "Neues Abo": "2025-06-20" };
+    const hits = run({ recentTx, firstSeen }).filter((i) => i.kind === "new_recipient");
+    expect(hits.map((h) => h.detail)).toEqual(["Neues Abo: 2 Buchungen seit 20.6.2025"]);
+  });
+
+  test("falls back to the window when a recipient is missing from firstSeen", () => {
+    const hits = run({ recentTx, firstSeen: {} }).filter((i) => i.kind === "new_recipient");
+    expect(hits).toHaveLength(2);
   });
 });
 

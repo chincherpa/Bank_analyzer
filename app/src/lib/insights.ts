@@ -65,6 +65,18 @@ function recipientOf(tx: Transaction): string {
   return tx.recipientClean ?? tx.recipientRaw;
 }
 
+function groupExpensesByRecipient(txs: Transaction[]): Map<string, Transaction[]> {
+  const byRecipient = new Map<string, Transaction[]>();
+  for (const t of txs) {
+    if (t.amountCents >= 0) continue;
+    const key = recipientOf(t);
+    const list = byRecipient.get(key);
+    if (list) list.push(t);
+    else byRecipient.set(key, [t]);
+  }
+  return byRecipient;
+}
+
 function recipientLink(recipient: string): string {
   return `/transactions?recipient=${encodeURIComponent(recipient)}`;
 }
@@ -140,27 +152,23 @@ function overdueFixedCostInsights(fixedGroups: FixedCostGroup[], today: string):
 /**
  * Flags a single expense booking of the last 30 days that is far above what
  * is typical for that recipient. "Typical" is the median of that recipient's
- * expense bookings *within the same 30-day window* — `recentTx` is the only
- * transaction history this pure function receives (see module report for the
- * scope tradeoff this implies versus the recipient's full history).
+ * expense bookings in `history` when given (the Dashboard passes ~12 months),
+ * else within the 30-day window itself. The longer baseline matters: with
+ * only 30 days, a monthly rent payment has a single booking, falls back to
+ * the absolute threshold and gets flagged as "unusual" every month.
  */
-function recipientSpikeInsights(recentTx: Transaction[], today: string): Insight[] {
+function recipientSpikeInsights(recentTx: Transaction[], today: string, history?: Transaction[]): Insight[] {
   const windowTx = recentTx.filter((t) => dayNumber(today) - dayNumber(t.bookingDay) <= RECIPIENT_SPIKE_WINDOW_DAYS);
 
-  const byRecipient = new Map<string, Transaction[]>();
-  for (const t of windowTx) {
-    if (t.amountCents >= 0) continue;
-    const key = recipientOf(t);
-    const list = byRecipient.get(key);
-    if (list) list.push(t);
-    else byRecipient.set(key, [t]);
-  }
+  const byRecipient = groupExpensesByRecipient(windowTx);
+  const baselineByRecipient = history ? groupExpensesByRecipient(history) : byRecipient;
 
   const insights: Insight[] = [];
   for (const [recipient, txs] of byRecipient) {
-    const amounts = txs.map((t) => Math.abs(t.amountCents));
+    const baseline = baselineByRecipient.get(recipient) ?? txs;
+    const amounts = baseline.map((t) => Math.abs(t.amountCents));
     const threshold =
-      txs.length >= RECIPIENT_SPIKE_MIN_TX_FOR_MEDIAN ? RECIPIENT_SPIKE_FACTOR * median(amounts) : RECIPIENT_SPIKE_FALLBACK_CENTS;
+      baseline.length >= RECIPIENT_SPIKE_MIN_TX_FOR_MEDIAN ? RECIPIENT_SPIKE_FACTOR * median(amounts) : RECIPIENT_SPIKE_FALLBACK_CENTS;
 
     for (const t of txs) {
       const amount = Math.abs(t.amountCents);
@@ -203,25 +211,24 @@ function priceChangeInsights(fixedGroups: FixedCostGroup[], today: string): Insi
 // --- Rule 5: new recipient / possible subscription -------------------------
 
 /**
- * Flags a recipient whose first booking (within `recentTx`) is recent and
- * who already has repeated bookings — a possible new subscription. Only
- * expense bookings count: an income source appearing for the first time
- * isn't a subscription.
+ * Flags a recipient whose first-ever booking is recent and who already has
+ * repeated bookings — a possible new subscription. Only expense bookings
+ * count: an income source appearing for the first time isn't a subscription.
+ *
+ * `firstSeen` (recipient → first booking day over the whole history) is what
+ * makes "new" mean new: without it, the earliest booking *within recentTx* is
+ * used, which turns every regular shop into a "new subscription" whenever
+ * recentTx only spans a few weeks.
  */
-function newRecipientInsights(recentTx: Transaction[], today: string): Insight[] {
-  const byRecipient = new Map<string, Transaction[]>();
-  for (const t of recentTx) {
-    if (t.amountCents >= 0) continue;
-    const key = recipientOf(t);
-    const list = byRecipient.get(key);
-    if (list) list.push(t);
-    else byRecipient.set(key, [t]);
-  }
+function newRecipientInsights(recentTx: Transaction[], today: string, firstSeen?: Record<string, string>): Insight[] {
+  const byRecipient = groupExpensesByRecipient(recentTx);
 
   const insights: Insight[] = [];
   for (const [recipient, txs] of byRecipient) {
     if (txs.length < NEW_RECIPIENT_MIN_TX) continue;
-    const earliest = txs.reduce((min, t) => (t.bookingDay < min ? t.bookingDay : min), txs[0].bookingDay);
+    const windowEarliest = txs.reduce((min, t) => (t.bookingDay < min ? t.bookingDay : min), txs[0].bookingDay);
+    const known = firstSeen?.[recipient];
+    const earliest = known && known < windowEarliest ? known : windowEarliest;
     if (dayNumber(today) - dayNumber(earliest) > NEW_RECIPIENT_WINDOW_DAYS) continue;
 
     const totalCents = txs.reduce((sum, t) => sum + Math.abs(t.amountCents), 0);
@@ -274,13 +281,17 @@ export function buildInsights(input: {
   recentTx: Transaction[];
   budgets: BudgetStatus[];
   today: string;
+  /** Longer expense history (e.g. 12 months) as the per-recipient baseline for rule 3. */
+  history?: Transaction[];
+  /** Recipient → first booking day over the whole history, for rule 5. */
+  firstSeen?: Record<string, string>;
 }): Insight[] {
   const insights: Insight[] = [
     ...categorySpikeInsights(input.monthly),
     ...overdueFixedCostInsights(input.fixedGroups, input.today),
-    ...recipientSpikeInsights(input.recentTx, input.today),
+    ...recipientSpikeInsights(input.recentTx, input.today, input.history),
     ...priceChangeInsights(input.fixedGroups, input.today),
-    ...newRecipientInsights(input.recentTx, input.today),
+    ...newRecipientInsights(input.recentTx, input.today, input.firstSeen),
     ...budgetWarningInsights(input.budgets),
   ];
 
