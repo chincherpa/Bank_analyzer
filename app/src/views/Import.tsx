@@ -12,6 +12,7 @@ import {
   PreviewRow,
 } from "../lib/api";
 import { formatDate } from "../lib/format";
+import { BackupSection } from "../components/BackupSection";
 
 interface PreviewBatch {
   path: string;
@@ -165,6 +166,7 @@ export function Import() {
       setPreviewBatches([]);
       queryClient.invalidateQueries({ queryKey: ["transactions"] });
       queryClient.invalidateQueries({ queryKey: ["import-batches"] });
+      queryClient.invalidateQueries({ queryKey: ["backups"] });
     } finally {
       setImporting(false);
     }
@@ -254,6 +256,8 @@ export function Import() {
           ))}
         </tbody>
       </table>
+
+      <BackupSection />
     </div>
   );
 }

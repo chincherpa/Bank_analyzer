@@ -16,7 +16,8 @@ pub struct SeedSummary {
 
 const MAPPING_CSV: &str = include_str!("../../seed/mapping.csv");
 const WERTE_CSV: &str = include_str!("../../seed/werte.csv");
-const TRANSAKTIONEN_CSV: &str = include_str!("../../seed/transaktionen.csv");
+// Staged by build.rs: the real private file if present, else empty.
+const TRANSAKTIONEN_CSV: &str = include_str!(concat!(env!("OUT_DIR"), "/transaktionen.csv"));
 
 fn parse_semicolon_csv_utf8(content: &str) -> Vec<Vec<String>> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
@@ -235,6 +236,12 @@ pub fn backfill_notes(conn: &Connection) -> Result<i64, String> {
 mod tests {
     use super::*;
 
+    /// The real booking history is private and absent in fresh clones / CI
+    /// (see build.rs). Transaction-level assertions only run where it exists.
+    fn has_private_seed() -> bool {
+        !TRANSAKTIONEN_CSV.trim().is_empty()
+    }
+
     #[test]
     fn seed_loads_aliases_rules_and_transactions() {
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
@@ -242,6 +249,10 @@ mod tests {
 
         assert!(summary.aliases_loaded > 300, "expected >300 aliases, got {}", summary.aliases_loaded);
         assert!(summary.rules_loaded > 900, "expected >900 rules, got {}", summary.rules_loaded);
+        if !has_private_seed() {
+            assert_eq!(summary.transactions_loaded, 0);
+            return;
+        }
         assert!(summary.transactions_loaded > 15000, "expected >15000 transactions, got {}", summary.transactions_loaded);
 
         let count = db::transaction_count(&conn).unwrap();
@@ -260,6 +271,10 @@ mod tests {
 
     #[test]
     fn backfill_notes_fills_rows_seeded_without_note_column() {
+        if !has_private_seed() {
+            eprintln!("skipped: seed/transaktionen.csv not present");
+            return;
+        }
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         run_seed(&conn).unwrap();
         // Simulate a DB seeded before the `note` column existed / was populated.

@@ -65,6 +65,15 @@ pub fn import_csv_file(state: State<AppState>, path: String) -> Result<ImportSum
     let mut duplicate_count = 0i64;
     let mut needs_review_count = 0i64;
 
+    // Safety net before every import (plan C5): an import that turns out to be
+    // the wrong file or the wrong account can be rolled back by restoring this.
+    // `:memory:` (tests) has no file to snapshot next to.
+    if state.db_path.parent().is_some_and(|dir| dir.is_dir()) {
+        db::backup_database(&conn, &state.db_path, db::BackupKind::PreImport)
+            .map_err(|e| format!("Sicherung vor Import fehlgeschlagen: {e}"))?;
+        db::prune_backups(&state.db_path, db::BackupKind::PreImport, db::MAX_PRE_IMPORT_BACKUPS);
+    }
+
     // Spec §6: import runs in one SQLite transaction, full rollback on failure.
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
 
@@ -945,6 +954,10 @@ pub fn set_balance_anchor(state: State<AppState>, anchor: BalanceAnchor) -> Resu
 pub struct DailyTotal {
     pub day: String,
     pub net_cents: i64,
+    /// Sum of positive bookings that day.
+    pub income_cents: i64,
+    /// Sum of negative bookings that day, as a positive number.
+    pub expense_cents: i64,
 }
 
 /// Net booked amount per day (income positive + expense negative, raw
@@ -962,12 +975,15 @@ fn get_daily_totals_impl(conn: &rusqlite::Connection, filter: &StatsFilter) -> R
     let to = filter.to_date.clone().unwrap_or_else(|| "9999-12-31".to_string());
 
     let mut stmt = conn.prepare(
-        "SELECT booking_day, SUM(amount_cents) FROM transactions
+        "SELECT booking_day, SUM(amount_cents),
+            COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0)
+         FROM transactions
          WHERE booking_day BETWEEN ?1 AND ?2
          GROUP BY booking_day ORDER BY booking_day"
     ).map_err(|e| e.to_string())?;
     let rows = stmt.query_map(rusqlite::params![from, to], |row| {
-        Ok(DailyTotal { day: row.get(0)?, net_cents: row.get(1)? })
+        Ok(DailyTotal { day: row.get(0)?, net_cents: row.get(1)?, income_cents: row.get(2)?, expense_cents: row.get(3)? })
     }).map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
@@ -1012,12 +1028,15 @@ pub struct BackupInfo {
     pub path: String,
     pub created_at: String,
     pub bytes: u64,
+    /// "manual" | "pre-import" | "pre-migration"
+    pub kind: String,
 }
 
 #[tauri::command]
 pub fn create_backup(state: State<AppState>) -> Result<String, String> {
-    let db_path = state.db_path.clone();
-    let backup_path = db::backup_database(&db_path).map_err(|e| e.to_string())?;
+    // Hold the guard so no command writes while the snapshot is taken.
+    let conn = state.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let backup_path = db::backup_database(&conn, &state.db_path, db::BackupKind::Manual).map_err(|e| e.to_string())?;
     Ok(backup_path.to_string_lossy().to_string())
 }
 
@@ -1042,6 +1061,7 @@ pub fn list_backups(state: State<AppState>) -> Result<Vec<BackupInfo>, String> {
                 path: path.to_string_lossy().to_string(),
                 created_at: created_at.format("%Y-%m-%d %H:%M:%S").to_string(),
                 bytes: metadata.len(),
+                kind: db::BackupKind::from_file_suffix(suffix).as_str().to_string(),
             });
         }
     }
@@ -1396,6 +1416,8 @@ mod tests {
         assert_eq!(totals.len(), 2);
         let aug5 = totals.iter().find(|t| t.day == "2026-08-05").unwrap();
         assert_eq!(aug5.net_cents, -3000 + 5000);
+        assert_eq!(aug5.income_cents, 5000);
+        assert_eq!(aug5.expense_cents, 3000);
         let aug6 = totals.iter().find(|t| t.day == "2026-08-06").unwrap();
         assert_eq!(aug6.net_cents, -100);
     }

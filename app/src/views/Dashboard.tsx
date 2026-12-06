@@ -14,7 +14,7 @@ import {
   BalanceAnchor,
 } from "../lib/api";
 import { formatCents } from "../lib/format";
-import { useTimeframeStore, previousYearRange, shiftMonths } from "../lib/timeframe";
+import { useTimeframeStore, previousYearRange, shiftMonths, todayIso, daysAgoIso } from "../lib/timeframe";
 import { TimeframePicker } from "../components/TimeframePicker";
 import { delta, formatDelta, deltaColor, DeltaDirection } from "../lib/compare";
 import { budgetStatus } from "../lib/budgets";
@@ -24,13 +24,7 @@ import { reconstruct, monthEndForecast } from "../lib/balance";
 import { parseEuro } from "../lib/matchRule";
 import { BudgetProgressBar } from "./Budgets";
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
-function daysAgoIso(days: number): string {
-  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
-}
 
 const COLORS = ["#5b8def", "#f6ad55", "#68d391", "#fc8181", "#b794f4", "#4fd1c5", "#f687b3", "#f6e05e"];
 

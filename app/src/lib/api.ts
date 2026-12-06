@@ -279,6 +279,10 @@ export const setBalanceAnchor = (anchor: BalanceAnchor) => invoke<void>("set_bal
 export interface DailyTotal {
   day: string;
   netCents: number;
+  /** Sum of positive bookings that day. */
+  incomeCents: number;
+  /** Sum of negative bookings that day, as a positive number. */
+  expenseCents: number;
 }
 
 export const getDailyTotals = (filter: { fromDate?: string; toDate?: string }) =>
@@ -288,8 +292,10 @@ export const getReviewCount = () => invoke<number>("get_review_count");
 
 export interface BackupInfo {
   path: string;
+  /** UTC, "YYYY-MM-DD HH:MM:SS". */
   createdAt: string;
   bytes: number;
+  kind: "manual" | "pre-import" | "pre-migration";
 }
 
 export const createBackup = () => invoke<string>("create_backup");
